@@ -81,9 +81,8 @@ function createCarvedStoneTextures() {
     bCtx.fillText(text, w / 2, y);
   };
 
-  drawCarved("NEXTON", h / 2 - 58, "900 94px Georgia, serif", 4);
-  drawCarved("INTERNATIONAL", h / 2 + 34, "800 66px Georgia, serif", 3);
-  drawCarved("— LAVENDER ESTATE —", h / 2 + 115, "700 26px Segoe UI, sans-serif", 2);
+  drawCarved("NEXTON", h / 2 - 42, "900 98px Segoe UI, sans-serif", 4);
+  drawCarved("INTERNATIONAL", h / 2 + 52, "800 64px Segoe UI, sans-serif", 3);
 
   const map = new THREE.CanvasTexture(colorCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -228,9 +227,8 @@ export function LavenderScene3D() {
     for (let rowIdx = -8; rowIdx <= 8; rowIdx++) {
       const baseX = rowIdx * 1.38;
       for (let z = -15; z <= 9.5; z += 0.62) {
-        // Clear path & courtyard around the Carved Stone (-1.5, 4.2) and Farmhouse (-5.4, -7.2)
-        if (baseX > -8.2 && baseX < -2.6 && z > -10.2 && z < -4.2) continue;
-        if (baseX > -3.2 && baseX < 0.4 && z > 2.2 && z < 6.4) continue;
+        // Clear courtyard cleanly around Nexton International HQ (-3.4, -2.2)
+        if (baseX > -7.2 && baseX < 0.4 && z > -5.0 && z < 0.6) continue;
         const curveX = baseX + Math.sin(z * 0.16) * 0.5;
         bushCenters.push({
           x: curveX + (Math.random() - 0.5) * 0.12,
@@ -343,37 +341,93 @@ export function LavenderScene3D() {
     cobbleMesh.instanceMatrix.needsUpdate = true;
     scene.add(cobbleMesh);
 
-    // 4. CARVED STONE MONUMENT ("NEXTON INTERNATIONAL") in crisp clear view!
-    const stoneX = -1.65;
-    const stoneZ = 4.5;
-    const stoneY = hillHeight(stoneX, stoneZ);
+    // 4. MODERN DIGITAL COMPANY BUILDING ("NEXTON INTERNATIONAL" HQ) in the Lavender Meadow!
+    const hqX = -3.4;
+    const hqZ = -2.2;
+    const hqY = hillHeight(hqX, hqZ);
     const { map: stoneMap, bumpMap: stoneBump } = createCarvedStoneTextures();
 
-    const monumentGroup = new THREE.Group();
-    monumentGroup.position.set(stoneX, stoneY, stoneZ);
-    monumentGroup.rotation.y = 0.22;
+    const hqGroup = new THREE.Group();
+    hqGroup.position.set(hqX, hqY, hqZ);
+    hqGroup.rotation.y = 0.28;
 
-    // Stepped stone plinth base
-    const plinth = new THREE.Mesh(
-      new THREE.BoxGeometry(3.4, 0.42, 1.15),
-      new THREE.MeshStandardMaterial({ color: 0x9e978b, roughness: 0.92 })
+    // Architectural stone foundation terrace
+    const terrace = new THREE.Mesh(
+      new THREE.BoxGeometry(6.6, 0.36, 4.4),
+      new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 })
     );
-    plinth.position.y = 0.21;
-    monumentGroup.add(plinth);
+    terrace.position.y = 0.18;
+    hqGroup.add(terrace);
 
-    // Carved granite monolith slab
+    // Main modern two-story concrete & slate office volume
+    const mainFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 3.3, 3.4),
+      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.55, metalness: 0.08 })
+    );
+    mainFrame.position.y = 2.0;
+    hqGroup.add(mainFrame);
+
+    // Sleek dark-violet/slate architectural roof overhang & parapet
+    const roofTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(6.0, 0.24, 3.8),
+      new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.4, metalness: 0.25 })
+    );
+    roofTrim.position.y = 3.72;
+    hqGroup.add(roofTrim);
+
+    // Reflective Glass Curtain Wall Facade (lit warm digital workspace interior)
+    const glassFacadeMat = new THREE.MeshPhysicalMaterial({
+      color: 0xa5b4fc,
+      emissive: 0x4f46e5,
+      emissiveIntensity: 0.22,
+      roughness: 0.12,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const glassCurtain = new THREE.Mesh(
+      new THREE.BoxGeometry(4.8, 2.35, 0.12),
+      glassFacadeMat
+    );
+    glassCurtain.position.set(0, 1.95, 1.71);
+    hqGroup.add(glassCurtain);
+
+    // Vertical architectural mullions across glass wall
+    const mullionMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.4,
+      metalness: 0.5,
+    });
+    for (let mx = -1.8; mx <= 1.8; mx += 0.9) {
+      const mullion = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 2.4, 0.16),
+        mullionMat
+      );
+      mullion.position.set(mx, 1.95, 1.73);
+      hqGroup.add(mullion);
+    }
+
+    // Modern cantilevered glass entrance canopy
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 0.1, 1.1),
+      new THREE.MeshStandardMaterial({ color: 0x4c1d95, roughness: 0.35, metalness: 0.4 })
+    );
+    canopy.position.set(0, 1.35, 2.15);
+    hqGroup.add(canopy);
+
+    // Carved Stone Entrance Banner Plaque mounted prominently on the building's front!
     const slabMatSide = new THREE.MeshStandardMaterial({
       color: 0xbcb5a8,
-      roughness: 0.9,
+      roughness: 0.88,
     });
     const slabMatFront = new THREE.MeshStandardMaterial({
       map: stoneMap,
       bumpMap: stoneBump,
-      bumpScale: 0.06,
-      roughness: 0.85,
+      bumpScale: 0.05,
+      roughness: 0.82,
     });
-    const slab = new THREE.Mesh(
-      new THREE.BoxGeometry(2.95, 1.48, 0.56),
+    const signPlaque = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 1.15, 0.24),
       [
         slabMatSide,
         slabMatSide,
@@ -383,68 +437,18 @@ export function LavenderScene3D() {
         slabMatSide,
       ]
     );
-    slab.position.y = 1.15;
-    monumentGroup.add(slab);
+    signPlaque.position.set(0, 3.22, 1.82);
+    hqGroup.add(signPlaque);
 
-    // Rounded stone cap
-    const cap = new THREE.Mesh(
-      new THREE.BoxGeometry(3.1, 0.16, 0.66),
-      new THREE.MeshStandardMaterial({ color: 0xa39c90, roughness: 0.9 })
+    // Small rooftop digital comm / glass skylight accent
+    const skylight = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 0.45, 1.4),
+      glassFacadeMat
     );
-    cap.position.y = 1.94;
-    monumentGroup.add(cap);
+    skylight.position.set(-0.6, 4.02, -0.2);
+    hqGroup.add(skylight);
 
-    scene.add(monumentGroup);
-
-    // 5. Realistic Provence Stone Farmhouse + Cypress Trees in midground
-    const farmX = -5.4;
-    const farmZ = -7.2;
-    const farmY = hillHeight(farmX, farmZ);
-    const farmhouse = new THREE.Group();
-    farmhouse.position.set(farmX, farmY, farmZ);
-    farmhouse.rotation.y = 0.38;
-
-    const wallTex = createStoneWallTexture();
-    const cottageBody = new THREE.Mesh(
-      new THREE.BoxGeometry(3.8, 2.2, 2.8),
-      new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.88 })
-    );
-    cottageBody.position.y = 1.1;
-    farmhouse.add(cottageBody);
-
-    // Terracotta pitched roof
-    const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(3.05, 1.45, 4),
-      new THREE.MeshStandardMaterial({ color: 0x9a4a35, roughness: 0.8 })
-    );
-    roof.position.y = 2.92;
-    roof.rotation.y = Math.PI / 4;
-    farmhouse.add(roof);
-
-    // Stone chimney
-    const chimney = new THREE.Mesh(
-      new THREE.BoxGeometry(0.45, 1.1, 0.45),
-      new THREE.MeshStandardMaterial({ color: 0x8a8278, roughness: 0.9 })
-    );
-    chimney.position.set(1.0, 3.1, -0.4);
-    farmhouse.add(chimney);
-
-    // Wooden door & warm glowing windows
-    const door = new THREE.Mesh(
-      new THREE.BoxGeometry(0.65, 1.25, 0.1),
-      new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.8 })
-    );
-    door.position.set(0, 0.62, 1.41);
-    farmhouse.add(door);
-
-    const winMat = new THREE.MeshBasicMaterial({ color: 0xffebb3 });
-    const winL = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.6, 0.1), winMat);
-    winL.position.set(-1.1, 1.2, 1.41);
-    const winR = winL.clone();
-    winR.position.x = 1.1;
-    farmhouse.add(winL, winR);
-
-    scene.add(farmhouse);
+    scene.add(hqGroup);
 
     // Mediterranean Cypress Trees flanking the farmhouse (classic Provence look!)
     const cypressPositions = [
@@ -543,7 +547,6 @@ export function LavenderScene3D() {
       stoneMap.dispose();
       stoneBump.dispose();
       groundTex.dispose();
-      wallTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
