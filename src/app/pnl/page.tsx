@@ -1,0 +1,1235 @@
+"use client";
+
+import { useEffect, useState, useCallback, useMemo } from "react";
+import { useRouter } from "next/navigation";
+import * as XLSX from "xlsx";
+import { FadeIn, HoverCard } from "@/components/MotionPrimitives";
+import { PaginationBar } from "@/components/PaginationBar";
+import { Funnel3D } from "@/components/Funnel3D";
+import {
+  useAccount,
+  formatMonthLabel,
+} from "@/components/AccountContext";
+import { formatINR, cn } from "@/lib/utils";
+import {
+  SlidersHorizontal,
+  Eye,
+  X,
+  Download,
+  Megaphone,
+  Search,
+  Sparkles,
+  Calculator,
+  ShieldAlert,
+} from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+
+interface OrderDetailItem {
+  orderId: string;
+  orderItemId: string;
+  orderDate: string;
+  status: string;
+  quantity: number;
+  netSales: number;
+  settlement: number;
+}
+
+interface SkuRow {
+  sku: string;
+  productName: string;
+  totalDispatched: number;
+  deliveredQty: number;
+  rtoQty: number;
+  returnQty: number;
+  replacementQty: number;
+  grossSales: number;
+  returnSales: number;
+  netSales: number;
+  mpFees: number;
+  ordersSettlement: number;
+  claimPayment: number;
+  netSettlement: number;
+  adsCost: number;
+  adGstCredit: number;
+  tcs: number;
+  tds: number;
+  flipkartGstCredit: number;
+  cogs: number | null;
+  netPnl: number | null;
+  ordersList?: OrderDetailItem[];
+}
+
+interface AdsSummary {
+  pal: { views: number; clicks: number; units: number; spend: number; revenue: number };
+  pca: { views: number; clicks: number; units: number; spend: number; revenue: number };
+}
+
+interface TopCampaignItem {
+  campaignName: string;
+  reportType: string;
+  views: number;
+  clicks: number;
+  units: number;
+  spend: number;
+  revenue: number;
+  roi: number;
+}
+
+interface TopAdSkuItem {
+  sku: string;
+  views: number;
+  clicks: number;
+  units: number;
+  spend: number;
+  revenue: number;
+  roi: number;
+}
+
+const SAMPLE_SKUS: SkuRow[] = [
+  {
+    sku: "SIG-5W30-5L",
+    productName: "Signate 5W30 Synthetic Engine Oil 5L",
+    totalDispatched: 990,
+    deliveredQty: 840,
+    rtoQty: 142,
+    returnQty: 8,
+    replacementQty: 0,
+    grossSales: 1120000,
+    returnSales: -137600,
+    netSales: 982400,
+    mpFees: 168200,
+    ordersSettlement: 814200,
+    claimPayment: 2100,
+    netSettlement: 816300,
+    adsCost: 42100,
+    adGstCredit: 7578,
+    tcs: 4912,
+    tds: 982,
+    flipkartGstCredit: 18420,
+    cogs: 495600,
+    netPnl: 278600,
+    ordersList: [
+      {
+        orderId: "OD43290188472100",
+        orderItemId: "OI-1001",
+        orderDate: "2026-11-12",
+        status: "DELIVERED",
+        quantity: 1,
+        netSales: 1180,
+        settlement: 985,
+      },
+    ],
+  },
+  {
+    sku: "SIG-10W40-1L",
+    productName: "Signate 10W40 Bike Engine Oil 1L",
+    totalDispatched: 1360,
+    deliveredQty: 1120,
+    rtoQty: 210,
+    returnQty: 26,
+    replacementQty: 4,
+    grossSales: 540000,
+    returnSales: -92000,
+    netSales: 448000,
+    mpFees: 91100,
+    ordersSettlement: 356900,
+    claimPayment: 1620,
+    netSettlement: 358520,
+    adsCost: 18500,
+    adGstCredit: 3330,
+    tcs: 2240,
+    tds: 448,
+    flipkartGstCredit: 9100,
+    cogs: 224000,
+    netPnl: 116020,
+    ordersList: [],
+  },
+];
+
+export default function PnlPage() {
+  const router = useRouter();
+  const {
+    selectedAccountId,
+    selectedAccount,
+    dateQueryParams,
+    selectedMonthLabel,
+    dateMode,
+    setSelectedMonth,
+    setDateMode,
+    setAvailableMonths,
+  } = useAccount();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const m = sp.get("month");
+    const mode = sp.get("mode");
+    if (m && (m === "all" || /^\d{4}-\d{2}$/.test(m))) {
+      setSelectedMonth(m);
+    }
+    if (mode === "order" || mode === "settlement") {
+      setDateMode(mode);
+    }
+  }, [setSelectedMonth, setDateMode]);
+  const [viewTab, setViewTab] = useState<"sku" | "ads">("sku");
+  const [adsMode, setAdsMode] = useState<"sku" | "payment">("sku");
+  const [platform, setPlatform] = useState<"all" | "flipkart" | "shopsy">("all");
+  const [includeTax, setIncludeTax] = useState(false);
+  const [showTaxCols, setShowTaxCols] = useState(false);
+  const [hideUncosted, setHideUncosted] = useState(false);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [inspectRow, setInspectRow] = useState<SkuRow | null>(null);
+  const [rows, setRows] = useState<SkuRow[]>([]);
+  const [adsSummary, setAdsSummary] = useState<AdsSummary>({
+    pal: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
+    pca: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
+  });
+  const [topCampaigns, setTopCampaigns] = useState<TopCampaignItem[]>([]);
+  const [topAdSkus, setTopAdSkus] = useState<TopAdSkuItem[]>([]);
+  const [hasData, setHasData] = useState(false);
+  const [cohortMaturity, setCohortMaturity] = useState<{
+    totalActiveOrders: number;
+    settledOrders: number;
+    pendingOrders: number;
+    settledPct: number;
+    payoutByMonth: { month: string; count: number; amount: number }[];
+  } | null>(null);
+
+  const loadPnl = useCallback(async () => {
+    if (!selectedAccountId) return;
+    const res = await fetch(
+      `/api/pnl?accountId=${selectedAccountId}&adsMode=${adsMode}&verifiedCostOnly=${hideUncosted}&platform=${platform}&includeTax=${includeTax}${dateQueryParams}`
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    setHasData(Boolean(data.hasData));
+    if (Array.isArray(data.availableMonths)) {
+      setAvailableMonths(data.availableMonths);
+    }
+    if (data.hasData) {
+      setRows(data.skuRows ?? []);
+      if (data.adsSummary) setAdsSummary(data.adsSummary);
+      setTopCampaigns(data.topCampaigns ?? []);
+      setTopAdSkus(data.topAdSkus ?? []);
+      setCohortMaturity(data.cohortMaturity ?? null);
+    } else {
+      setRows([]);
+      setAdsSummary({
+        pal: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
+        pca: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
+      });
+      setTopCampaigns([]);
+      setTopAdSkus([]);
+      setCohortMaturity(null);
+    }
+  }, [selectedAccountId, adsMode, hideUncosted, platform, includeTax, dateQueryParams, setAvailableMonths]);
+
+  useEffect(() => {
+    loadPnl();
+  }, [loadPnl]);
+
+  const filteredRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (r) =>
+        r.sku.toLowerCase().includes(q) ||
+        r.productName.toLowerCase().includes(q)
+    );
+  }, [rows, query]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, safePage, pageSize]);
+
+  const totals = useMemo(() => {
+    return filteredRows.reduce(
+      (acc, r) => {
+        acc.grossSales += r.grossSales;
+        acc.returnSales += Math.abs(r.returnSales);
+        acc.netSales += r.netSales;
+        acc.mpFees += Math.abs(r.mpFees);
+        acc.ordersSettlement += r.ordersSettlement;
+        acc.claimPayment += r.claimPayment;
+        acc.netSettlement += r.netSettlement;
+        acc.adsCost += r.adsCost;
+        acc.adGstCredit += r.adGstCredit;
+        acc.tcs += r.tcs;
+        acc.tds += r.tds;
+        acc.cogs += r.cogs ?? 0;
+        acc.netPnl += r.netPnl ?? 0;
+        acc.totalDispatched += r.totalDispatched;
+        acc.deliveredQty += r.deliveredQty;
+        acc.rtoQty += r.rtoQty;
+        acc.returnQty += r.returnQty;
+        acc.replacementQty += r.replacementQty;
+        if (r.netPnl !== null) {
+          if (r.netPnl >= 0) acc.profitSkus += 1;
+          else acc.lossSkus += 1;
+        }
+        return acc;
+      },
+      {
+        grossSales: 0,
+        returnSales: 0,
+        netSales: 0,
+        mpFees: 0,
+        ordersSettlement: 0,
+        claimPayment: 0,
+        netSettlement: 0,
+        adsCost: 0,
+        adGstCredit: 0,
+        tcs: 0,
+        tds: 0,
+        cogs: 0,
+        netPnl: 0,
+        totalDispatched: 0,
+        deliveredQty: 0,
+        rtoQty: 0,
+        returnQty: 0,
+        replacementQty: 0,
+        profitSkus: 0,
+        lossSkus: 0,
+      }
+    );
+  }, [filteredRows]);
+
+  const marginGuardAlerts = useMemo(() => {
+    return filteredRows
+      .filter((r) => {
+        const marginPctSku =
+          r.netPnl !== null && r.netSales > 0
+            ? (r.netPnl / r.netSales) * 100
+            : null;
+        const rtoRateSku =
+          r.totalDispatched > 0
+            ? ((r.rtoQty + r.returnQty) / r.totalDispatched) * 100
+            : 0;
+        const lowMargin = marginPctSku !== null && marginPctSku < 5;
+        const highRto = rtoRateSku > 25;
+        return lowMargin || highRto;
+      })
+      .map((r) => {
+        const dispatched = Math.max(1, r.totalDispatched);
+        const delivered = Math.max(1, r.deliveredQty);
+        const avgPrice = r.grossSales > 0 ? r.grossSales / dispatched : 999;
+        const unitCost = r.cogs !== null ? r.cogs / delivered : 420;
+        const rtoRate = ((r.rtoQty + r.returnQty) / dispatched) * 100;
+        const adsPerOrder = r.adsCost / dispatched;
+        const marginPctSku =
+          r.netPnl !== null && r.netSales > 0
+            ? (r.netPnl / r.netSales) * 100
+            : null;
+        const delivRate = Math.max(0.1, (100 - rtoRate) / 100);
+        const keepFactor = 1 - (14 * 1.18) / 100;
+        const breakEvenPrice =
+          keepFactor > 0
+            ? (25 * 1.18 + 65 * 1.18 + unitCost + 25 + ((rtoRate / 100) * (65 + 75 + 25) + adsPerOrder) / delivRate) /
+              keepFactor
+            : avgPrice;
+        return {
+          sku: r.sku,
+          marginPct: marginPctSku,
+          rtoRate,
+          avgPrice: Math.round(avgPrice),
+          unitCost: Math.round(unitCost),
+          adsPerOrder: Math.round(adsPerOrder),
+          breakEvenPrice: Math.round(breakEvenPrice),
+        };
+      });
+  }, [filteredRows]);
+
+  const dispatchedBase = Math.max(1, totals.totalDispatched);
+  const deliveredBase = Math.max(1, totals.deliveredQty);
+  const deliveryPct = ((totals.deliveredQty / dispatchedBase) * 100).toFixed(1);
+  const netMarginPct =
+    totals.netSales > 0
+      ? ((totals.netPnl / totals.netSales) * 100).toFixed(1)
+      : "0.0";
+
+  const waterfallData = [
+    { name: "Gross", value: Math.round(totals.grossSales), fill: "#7c3aed" },
+    { name: "Returns", value: Math.round(totals.returnSales), fill: "#f43f5e" },
+    { name: "Net Sales", value: Math.round(totals.netSales), fill: "#6366f1" },
+    { name: "MP Fees", value: Math.round(totals.mpFees), fill: "#f59e0b" },
+    { name: "Ads", value: Math.round(totals.adsCost), fill: "#fb923c" },
+    { name: "COGS", value: Math.round(totals.cogs), fill: "#64748b" },
+    {
+      name: "Net P&L",
+      value: Math.round(Math.max(0, totals.netPnl)),
+      fill: totals.netPnl >= 0 ? "#10b981" : "#e11d48",
+    },
+  ];
+
+  const exportMultiSheetExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const pnlSheet = XLSX.utils.json_to_sheet(
+      filteredRows.map((r) => ({
+        SKU: r.sku,
+        "Product Name": r.productName,
+        Delivered: r.deliveredQty,
+        RTO: r.rtoQty,
+        "Gross Sales (INR)": r.grossSales,
+        "Return Sales (INR)": r.returnSales,
+        "Net Sales (INR)": r.netSales,
+        "Orders Settlement (INR)": r.ordersSettlement,
+        "SPF Claim (INR)": r.claimPayment,
+        "Net Settlement (INR)": r.netSettlement,
+        "Ads Cost (INR)": r.adsCost,
+        "COGS (INR)": r.cogs ?? "Missing",
+        "Net P&L (INR)": r.netPnl ?? "Unverified",
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, pnlSheet, "SKU P&L");
+
+    const taxSheet = XLSX.utils.json_to_sheet(
+      filteredRows.map((r) => ({
+        SKU: r.sku,
+        "TCS (INR)": r.tcs,
+        "TDS (INR)": r.tds,
+        "Flipkart Fee GST Credit": r.flipkartGstCredit,
+        "Ads GST Credit": r.adGstCredit,
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, taxSheet, "GST & Tax Credits");
+
+    const adsSheet = XLSX.utils.json_to_sheet([
+      { Type: "PAL (Product Ads)", ...adsSummary.pal },
+      { Type: "PCA (Banner Ads)", ...adsSummary.pca },
+    ]);
+    XLSX.utils.book_append_sheet(wb, adsSheet, "Ads Summary");
+
+    XLSX.writeFile(
+      wb,
+      `Nexton_Full_PL_${selectedAccount?.name ?? "Flipkart"}.xlsx`
+    );
+  };
+
+  return (
+    <div className="w-full space-y-4">
+      <FadeIn className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+              SKU-Wise P&amp;L &amp; Tax Analytics
+            </h1>
+            {!hasData && (
+              <span className="text-[11px] font-bold bg-violet-100/90 text-violet-700 border border-violet-200 px-2.5 py-0.5 rounded-full">
+                Preview Mode
+              </span>
+            )}
+          </div>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Nexton Original Waterfall, Efficiency Metrics, Smooth Pagination &amp; Order-ID Drilldown.
+          </p>
+        </div>
+
+        {/* Controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl glass-panel p-1 text-xs font-bold">
+            <button
+              onClick={() => setViewTab("sku")}
+              className={cn(
+                "px-3 py-1.5 rounded-lg transition cursor-pointer",
+                viewTab === "sku"
+                  ? "bg-violet-600 text-white shadow-xs"
+                  : "text-slate-600"
+              )}
+            >
+              SKU P&amp;L
+            </button>
+            <button
+              onClick={() => setViewTab("ads")}
+              className={cn(
+                "px-3 py-1.5 rounded-lg transition cursor-pointer",
+                viewTab === "ads"
+                  ? "bg-violet-600 text-white shadow-xs"
+                  : "text-slate-600"
+              )}
+            >
+              Ads (PAL / PCA)
+            </button>
+          </div>
+
+          <div className="inline-flex rounded-xl glass-panel p-1 text-xs font-bold">
+            {(["all", "flipkart", "shopsy"] as const).map((p) => (
+              <button
+                key={p}
+                onClick={() => {
+                  setPlatform(p);
+                  setPage(1);
+                }}
+                className={cn(
+                  "px-2.5 py-1.5 rounded-lg capitalize transition cursor-pointer",
+                  platform === p
+                    ? "bg-violet-600 text-white"
+                    : "text-slate-600"
+                )}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={() => setIncludeTax((v) => !v)}
+            className={cn(
+              "rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer",
+              includeTax
+                ? "bg-violet-600 text-white"
+                : "glass-panel text-slate-700"
+            )}
+          >
+            {includeTax ? "With Tax" : "Without Tax"}
+          </button>
+
+          <button
+            onClick={() => setShowTaxCols((v) => !v)}
+            className={cn(
+              "rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer",
+              showTaxCols
+                ? "bg-violet-100 text-violet-800 border border-violet-300"
+                : "glass-panel text-slate-700"
+            )}
+          >
+            {showTaxCols ? "Hide Tax Cols" : "+ TCS / TDS / GST"}
+          </button>
+
+          <button
+            onClick={exportMultiSheetExcel}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] px-4 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:scale-[1.02] transition cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Excel
+          </button>
+        </div>
+      </FadeIn>
+
+      {/* Secondary Filter Bar */}
+      {viewTab === "sku" && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl glass-panel p-1 text-xs font-bold">
+              <button
+                onClick={() => setAdsMode("sku")}
+                className={cn(
+                  "px-3 py-1.5 rounded-lg transition cursor-pointer",
+                  adsMode === "sku"
+                    ? "bg-violet-600 text-white"
+                    : "text-slate-600"
+                )}
+              >
+                SKU-wise Ads
+              </button>
+              <button
+                onClick={() => setAdsMode("payment")}
+                className={cn(
+                  "px-3 py-1.5 rounded-lg transition cursor-pointer",
+                  adsMode === "payment"
+                    ? "bg-violet-600 text-white"
+                    : "text-slate-600"
+                )}
+              >
+                Payment Ads (Pro-rata)
+              </button>
+            </div>
+
+            <button
+              onClick={() => {
+                setHideUncosted((v) => !v);
+                setPage(1);
+              }}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer",
+                hideUncosted
+                  ? "bg-violet-100 text-violet-800 border border-violet-300"
+                  : "glass-panel text-slate-600"
+              )}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {hideUncosted ? "Verified Costed Only" : "Show All SKUs"}
+            </button>
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search SKU..."
+              className="w-full rounded-xl glass-panel pl-8 pr-3 py-1.5 text-xs outline-none focus:border-violet-400"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Cohort Maturity Pill */}
+      {hasData && cohortMaturity && cohortMaturity.totalActiveOrders > 0 && (
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-violet-700 bg-violet-100/80 px-2.5 py-0.5 rounded-full">
+              {selectedMonthLabel} • {dateMode === "order" ? "Order Cohort" : "Settlement Month"}
+            </span>
+            <span className="font-semibold text-slate-800">
+              {cohortMaturity.settledOrders}/{cohortMaturity.totalActiveOrders} Settled ({cohortMaturity.settledPct.toFixed(1)}%)
+            </span>
+            {cohortMaturity.pendingOrders > 0 && (
+              <span className="font-bold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-full">
+                {cohortMaturity.pendingOrders} Pending
+              </span>
+            )}
+          </div>
+          {cohortMaturity.payoutByMonth.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+              <span className="text-slate-500">Payouts:</span>
+              {cohortMaturity.payoutByMonth.map((pm) => (
+                <span key={pm.month} className="glass-subtle rounded-lg px-2 py-0.5 font-semibold text-slate-700">
+                  {formatMonthLabel(pm.month)}: {pm.count}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 3D Three.js Funnel + Efficiency Bento */}
+      {viewTab === "sku" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <HoverCard className="lg:col-span-6 p-5">
+            <div className="flex items-center justify-between mb-2">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900">
+                  3D Interactive Financial Funnel
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Move cursor over 3D funnel to inspect • Live WebGL
+                </p>
+              </div>
+              <span className="text-xs font-bold bg-violet-100 text-violet-800 px-2.5 py-1 rounded-full">
+                {netMarginPct}% Net Margin
+              </span>
+            </div>
+            <Funnel3D
+              grossSales={totals.grossSales}
+              returnSales={totals.returnSales}
+              netSales={totals.netSales}
+              mpFees={totals.mpFees}
+              netSettlement={totals.netSettlement}
+              netPnl={totals.netPnl}
+            />
+          </HoverCard>
+
+          <HoverCard className="lg:col-span-6 p-5 flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-violet-600" />
+                <h2 className="text-sm font-extrabold text-slate-900">
+                  Unit &amp; Profit Efficiency
+                </h2>
+              </div>
+              <span className="text-xs font-bold text-emerald-700 bg-emerald-100/80 px-2.5 py-1 rounded-full">
+                {deliveryPct}% Delivered
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="rounded-2xl glass-subtle p-3.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Profitable SKUs
+                </div>
+                <div className="text-2xl font-extrabold text-emerald-600 mt-1">
+                  {totals.profitSkus}
+                </div>
+              </div>
+              <div className="rounded-2xl glass-subtle p-3.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Loss-Making SKUs
+                </div>
+                <div className="text-2xl font-extrabold text-rose-600 mt-1">
+                  {totals.lossSkus}
+                </div>
+              </div>
+              <div className="rounded-2xl glass-subtle p-3.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Total Dispatched
+                </div>
+                <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                  {totals.totalDispatched.toLocaleString("en-IN")}
+                </div>
+              </div>
+              <div className="rounded-2xl glass-subtle p-3.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Avg P/L / Delivered
+                </div>
+                <div className="text-lg font-extrabold text-violet-700 mt-1">
+                  {formatINR(totals.netPnl / deliveredBase, 2)}
+                </div>
+              </div>
+              <div className="rounded-2xl glass-subtle p-3.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Avg Ads / Delivered
+                </div>
+                <div className="text-lg font-extrabold text-amber-600 mt-1">
+                  {formatINR(totals.adsCost / deliveredBase, 2)}
+                </div>
+              </div>
+              <div className="rounded-2xl glass-subtle p-3.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  RTO + Return Units
+                </div>
+                <div className="text-lg font-extrabold text-rose-600 mt-1">
+                  {(totals.rtoQty + totals.returnQty).toLocaleString("en-IN")}
+                </div>
+              </div>
+            </div>
+          </HoverCard>
+        </div>
+      )}
+
+      {viewTab === "ads" ? (
+        <div className="space-y-4">
+          {/* 6 Ads & ROI KPI Cards */}
+          {(() => {
+            const totalViews = adsSummary.pal.views + adsSummary.pca.views;
+            const totalClicks = adsSummary.pal.clicks + adsSummary.pca.clicks;
+            const totalUnits = adsSummary.pal.units + adsSummary.pca.units;
+            const totalSpend = adsSummary.pal.spend + adsSummary.pca.spend;
+            const totalRev = adsSummary.pal.revenue + adsSummary.pca.revenue;
+            const ctr = totalViews > 0 ? ((totalClicks / totalViews) * 100).toFixed(2) : "0.00";
+            const cvr = totalClicks > 0 ? ((totalUnits / totalClicks) * 100).toFixed(2) : "0.00";
+            const roi = totalSpend > 0 ? (totalRev / totalSpend).toFixed(2) : "0.00";
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+                <HoverCard className="p-4">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Total Views</div>
+                  <div className="text-xl font-extrabold text-slate-900 mt-1">
+                    {totalViews.toLocaleString("en-IN")}
+                  </div>
+                </HoverCard>
+                <HoverCard className="p-4">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Clicks (CTR {ctr}%)</div>
+                  <div className="text-xl font-extrabold text-violet-700 mt-1">
+                    {totalClicks.toLocaleString("en-IN")}
+                  </div>
+                </HoverCard>
+                <HoverCard className="p-4">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Units Sold</div>
+                  <div className="text-xl font-extrabold text-emerald-600 mt-1">
+                    {totalUnits.toLocaleString("en-IN")}
+                  </div>
+                </HoverCard>
+                <HoverCard className="p-4">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Total Ad Spend</div>
+                  <div className="text-xl font-extrabold text-amber-600 mt-1">
+                    {formatINR(totalSpend, 0)}
+                  </div>
+                </HoverCard>
+                <HoverCard className="p-4">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Ad Revenue</div>
+                  <div className="text-xl font-extrabold text-slate-900 mt-1">
+                    {formatINR(totalRev, 0)}
+                  </div>
+                </HoverCard>
+                <HoverCard className="p-4 bg-gradient-to-br from-white/85 to-emerald-50/70">
+                  <div className="text-[10px] font-bold uppercase text-emerald-700">Avg ROI / True CVR</div>
+                  <div className="text-xl font-extrabold text-emerald-600 mt-1">
+                    {roi}x <span className="text-xs font-bold text-slate-500">({cvr}%)</span>
+                  </div>
+                </HoverCard>
+              </div>
+            );
+          })()}
+
+          {/* PAL vs PCA Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {[
+              { title: "PAL (Product Level Ads)", data: adsSummary.pal },
+              { title: "PCA (Banner / Brand Ads)", data: adsSummary.pca },
+            ].map((block) => {
+              const ctr =
+                block.data.views > 0
+                  ? ((block.data.clicks / block.data.views) * 100).toFixed(2)
+                  : "0.00";
+              const cvr =
+                block.data.clicks > 0
+                  ? ((block.data.units / block.data.clicks) * 100).toFixed(2)
+                  : "0.00";
+              const roi =
+                block.data.spend > 0
+                  ? (block.data.revenue / block.data.spend).toFixed(2)
+                  : "0.00";
+              return (
+                <HoverCard key={block.title} className="p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 font-bold text-slate-900">
+                      <Megaphone className="h-4 w-4 text-violet-600" />
+                      {block.title}
+                    </div>
+                    <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full">
+                      ROI: {roi}x
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 text-xs">
+                    <div className="glass-subtle rounded-xl p-3">
+                      <span className="text-slate-500">Views</span>
+                      <div className="font-bold text-base mt-1">
+                        {block.data.views.toLocaleString("en-IN")}
+                      </div>
+                    </div>
+                    <div className="glass-subtle rounded-xl p-3">
+                      <span className="text-slate-500">Clicks (CTR {ctr}%)</span>
+                      <div className="font-bold text-base mt-1">
+                        {block.data.clicks.toLocaleString("en-IN")}
+                      </div>
+                    </div>
+                    <div className="glass-subtle rounded-xl p-3">
+                      <span className="text-slate-500">Units (CVR {cvr}%)</span>
+                      <div className="font-bold text-base mt-1">
+                        {block.data.units.toLocaleString("en-IN")}
+                      </div>
+                    </div>
+                    <div className="glass-subtle rounded-xl p-3 col-span-1">
+                      <span className="text-slate-500">Ad Spend</span>
+                      <div className="font-bold text-base text-amber-700 mt-1">
+                        {formatINR(block.data.spend, 0)}
+                      </div>
+                    </div>
+                    <div className="glass-subtle rounded-xl p-3 col-span-2">
+                      <span className="text-slate-500">Attributed Revenue</span>
+                      <div className="font-bold text-base text-emerald-600 mt-1">
+                        {formatINR(block.data.revenue, 0)}
+                      </div>
+                    </div>
+                  </div>
+                </HoverCard>
+              );
+            })}
+          </div>
+
+          {/* Top Performing Campaigns & Top Performing Ad SKUs */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <HoverCard className="overflow-hidden">
+              <div className="px-4 py-3 border-b border-white/60 font-bold text-sm text-slate-900">
+                Top Performing Campaigns
+              </div>
+              <div className="overflow-auto max-h-72">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-violet-100/95 text-[11px] font-bold text-slate-600 uppercase">
+                    <tr>
+                      <th className="px-3 py-2.5">Campaign</th>
+                      <th className="px-3 py-2.5 text-right">Clicks</th>
+                      <th className="px-3 py-2.5 text-right">Units</th>
+                      <th className="px-3 py-2.5 text-right">Spend</th>
+                      <th className="px-3 py-2.5 text-right">Revenue</th>
+                      <th className="px-3 py-2.5 text-right">ROI</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-violet-100/60">
+                    {topCampaigns.slice(0, 25).map((c, idx) => (
+                      <tr key={`${c.campaignName}-${idx}`} className="hover:bg-white/60">
+                        <td className="px-3 py-2 font-semibold text-slate-900">{c.campaignName}</td>
+                        <td className="px-3 py-2 text-right">{c.clicks.toLocaleString("en-IN")}</td>
+                        <td className="px-3 py-2 text-right">{c.units}</td>
+                        <td className="px-3 py-2 text-right text-amber-700">{formatINR(c.spend, 0)}</td>
+                        <td className="px-3 py-2 text-right font-bold text-emerald-600">{formatINR(c.revenue, 0)}</td>
+                        <td className="px-3 py-2 text-right font-extrabold">{c.roi.toFixed(2)}x</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </HoverCard>
+
+            <HoverCard className="overflow-hidden">
+              <div className="px-4 py-3 border-b border-white/60 font-bold text-sm text-slate-900">
+                Top Performing Ad Products (SKUs)
+              </div>
+              <div className="overflow-auto max-h-72">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-violet-100/95 text-[11px] font-bold text-slate-600 uppercase">
+                    <tr>
+                      <th className="px-3 py-2.5">SKU</th>
+                      <th className="px-3 py-2.5 text-right">Clicks</th>
+                      <th className="px-3 py-2.5 text-right">Units</th>
+                      <th className="px-3 py-2.5 text-right">Spend</th>
+                      <th className="px-3 py-2.5 text-right">Revenue</th>
+                      <th className="px-3 py-2.5 text-right">ROI</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-violet-100/60">
+                    {topAdSkus.slice(0, 25).map((s, idx) => (
+                      <tr key={`${s.sku}-${idx}`} className="hover:bg-white/60">
+                        <td className="px-3 py-2 font-semibold text-slate-900">{s.sku}</td>
+                        <td className="px-3 py-2 text-right">{s.clicks.toLocaleString("en-IN")}</td>
+                        <td className="px-3 py-2 text-right">{s.units}</td>
+                        <td className="px-3 py-2 text-right text-amber-700">{formatINR(s.spend, 0)}</td>
+                        <td className="px-3 py-2 text-right font-bold text-emerald-600">{formatINR(s.revenue, 0)}</td>
+                        <td className="px-3 py-2 text-right font-extrabold">{s.roi.toFixed(2)}x</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </HoverCard>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Part 2 #3: Smart Loss & RTO Triggers (Margin Guard) */}
+          {marginGuardAlerts.length > 0 && (
+            <HoverCard className="p-4 border-l-4 border-l-rose-500 bg-rose-50/40 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-rose-600" />
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-rose-800">
+                    Margin Guard — Smart Loss &amp; RTO Triggers ({marginGuardAlerts.length})
+                  </h3>
+                  <span className="text-[11px] text-slate-600">
+                    Flags SKUs with Net Margin &lt; 5% or Return/RTO &gt; 25%
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                {marginGuardAlerts.slice(0, 6).map((a) => (
+                  <div
+                    key={a.sku}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-white/85 border border-rose-100 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-slate-900 truncate">
+                        {a.sku}
+                      </div>
+                      <div className="text-[11px] text-slate-600 flex flex-wrap gap-2">
+                        {a.marginPct !== null && a.marginPct < 5 && (
+                          <span className="text-rose-600 font-bold">
+                            Margin {a.marginPct.toFixed(1)}%
+                          </span>
+                        )}
+                        {a.rtoRate > 25 && (
+                          <span className="text-amber-700 font-bold">
+                            RTO {a.rtoRate.toFixed(0)}%
+                          </span>
+                        )}
+                        <span className="text-slate-500">
+                          Break-even: <strong>₹{a.breakEvenPrice}</strong>
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() =>
+                        router.push(
+                          `/simulator?sku=${encodeURIComponent(a.sku)}&price=${a.avgPrice}&cost=${a.unitCost}&rto=${Math.round(a.rtoRate)}&ads=${a.adsPerOrder}`
+                        )
+                      }
+                      className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                    >
+                      <Calculator className="h-3 w-3" />
+                      Fix Price
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </HoverCard>
+          )}
+
+        <HoverCard className="overflow-hidden">
+          <div className="overflow-auto max-h-[60vh]">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 z-10 bg-violet-100/95 backdrop-blur-md border-b border-white/70 text-xs font-bold text-slate-600 uppercase">
+                <tr>
+                  <th className="px-4 py-3.5">SKU</th>
+                  <th className="px-4 py-3.5 text-right">Deliv / RTO</th>
+                  <th className="px-4 py-3.5 text-right">Net Sales</th>
+                  <th className="px-4 py-3.5 text-right">Settlement + SPF</th>
+                  <th className="px-4 py-3.5 text-right">Ads Cost</th>
+                  {showTaxCols && (
+                    <>
+                      <th className="px-4 py-3.5 text-right">TCS</th>
+                      <th className="px-4 py-3.5 text-right">TDS</th>
+                      <th className="px-4 py-3.5 text-right">Ads GST ITC</th>
+                    </>
+                  )}
+                  <th className="px-4 py-3.5 text-right">COGS</th>
+                  <th className="px-4 py-3.5 text-right">Net P&amp;L</th>
+                  <th className="px-4 py-3.5 text-center">Inspect</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-violet-100/60">
+                <tr className="bg-violet-50/90 font-extrabold text-slate-900 border-b-2 border-violet-200">
+                  <td className="px-4 py-3">TOTAL ({filteredRows.length} SKUs)</td>
+                  <td className="px-4 py-3 text-right text-xs">
+                    <span className="text-emerald-700">{totals.deliveredQty}</span>{" "}
+                    / <span className="text-amber-700">{totals.rtoQty}</span>
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {formatINR(totals.netSales, 0)}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {formatINR(totals.netSettlement, 0)}
+                  </td>
+                  <td className="px-4 py-3 text-right text-amber-700">
+                    -{formatINR(totals.adsCost, 0)}
+                  </td>
+                  {showTaxCols && (
+                    <>
+                      <td className="px-4 py-3 text-right text-xs">
+                        {formatINR(totals.tcs, 0)}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs">
+                        {formatINR(totals.tds, 0)}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs text-emerald-700">
+                        {formatINR(totals.adGstCredit, 0)}
+                      </td>
+                    </>
+                  )}
+                  <td className="px-4 py-3 text-right">
+                    {formatINR(totals.cogs, 0)}
+                  </td>
+                  <td
+                    className={`px-4 py-3 text-right ${
+                      totals.netPnl >= 0 ? "text-emerald-600" : "text-rose-600"
+                    }`}
+                  >
+                    {formatINR(totals.netPnl, 0)}
+                  </td>
+                  <td className="px-4 py-3 text-center text-xs text-slate-400">
+                    —
+                  </td>
+                </tr>
+
+                {pagedRows.map((row, idx) => (
+                  <tr
+                    key={`${row.sku}-${idx}`}
+                    className="hover:bg-white/60 transition-colors"
+                  >
+                    <td className="px-4 py-3">
+                      <div className="font-bold text-slate-900">{row.sku}</div>
+                      <div className="text-xs text-slate-500">
+                        {row.productName || "—"}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right text-xs">
+                      <span className="font-bold text-emerald-700">
+                        {row.deliveredQty}
+                      </span>{" "}
+                      /{" "}
+                      <span className="font-bold text-amber-600">
+                        {row.rtoQty}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold">
+                      {formatINR(row.netSales, 0)}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold">
+                      {formatINR(row.netSettlement, 0)}
+                    </td>
+                    <td className="px-4 py-3 text-right text-amber-700 font-semibold">
+                      -{formatINR(row.adsCost, 0)}
+                    </td>
+                    {showTaxCols && (
+                      <>
+                        <td className="px-4 py-3 text-right text-xs">
+                          {formatINR(row.tcs, 0)}
+                        </td>
+                        <td className="px-4 py-3 text-right text-xs">
+                          {formatINR(row.tds, 0)}
+                        </td>
+                        <td className="px-4 py-3 text-right text-xs text-emerald-700">
+                          {formatINR(row.adGstCredit, 0)}
+                        </td>
+                      </>
+                    )}
+                    <td className="px-4 py-3 text-right">
+                      {row.cogs !== null ? (
+                        formatINR(row.cogs, 0)
+                      ) : (
+                        <span className="text-[11px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
+                          Missing Cost
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right font-extrabold">
+                      {row.netPnl !== null ? (
+                        <span
+                          className={
+                            row.netPnl >= 0 ? "text-emerald-600" : "text-rose-600"
+                          }
+                        >
+                          {formatINR(row.netPnl, 0)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-xs">Unverified</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => setInspectRow(row)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-violet-100 hover:bg-violet-200 text-violet-800 px-2.5 py-1 text-xs font-bold transition cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Math
+                        </button>
+                        <button
+                          onClick={() => {
+                            const dispatched = Math.max(1, row.totalDispatched);
+                            const delivered = Math.max(1, row.deliveredQty);
+                            const avgPrice = row.grossSales > 0 ? Math.round(row.grossSales / dispatched) : 999;
+                            const unitCost = row.cogs !== null ? Math.round(row.cogs / delivered) : 420;
+                            const rtoRate = Math.round(((row.rtoQty + row.returnQty) / dispatched) * 100);
+                            const ads = Math.round(row.adsCost / dispatched);
+                            router.push(
+                              `/simulator?sku=${encodeURIComponent(row.sku)}&price=${avgPrice}&cost=${unitCost}&rto=${rtoRate}&ads=${ads}`
+                            );
+                          }}
+                          title="Send SKU to 3D Price Simulator"
+                          className="inline-flex items-center gap-1 rounded-xl glass-subtle hover:bg-white text-slate-700 px-2 py-1 text-xs font-bold transition cursor-pointer"
+                        >
+                          <Calculator className="h-3.5 w-3.5 text-violet-600" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <PaginationBar
+            page={safePage}
+            totalPages={totalPages}
+            totalItems={filteredRows.length}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={(s) => {
+              setPageSize(s);
+              setPage(1);
+            }}
+          />
+        </HoverCard>
+        </div>
+      )}
+
+      {/* Formula + Order-ID Drilldown Drawer */}
+      <AnimatePresence>
+        {inspectRow && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-900/25 backdrop-blur-xs flex justify-end"
+            onClick={() => setInspectRow(null)}
+          >
+            <motion.div
+              initial={{ x: 420 }}
+              animate={{ x: 0 }}
+              exit={{ x: 420 }}
+              transition={{ type: "spring", stiffness: 360, damping: 32 }}
+              className="w-full max-w-lg glass-panel h-full p-6 shadow-2xl overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-5">
+                <div>
+                  <div className="text-xs font-bold text-violet-600 uppercase">
+                    Formula &amp; Order-ID Drilldown
+                  </div>
+                  <h3 className="text-lg font-extrabold text-slate-900">
+                    {inspectRow.sku}
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setInspectRow(null)}
+                  className="p-2 rounded-xl hover:bg-violet-100/60"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-sm mb-6">
+                <div className="flex justify-between py-2 border-b border-violet-100">
+                  <span className="text-slate-600">Orders Settlement</span>
+                  <span className="font-bold">
+                    {formatINR(inspectRow.ordersSettlement)}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-violet-100">
+                  <span className="text-slate-600">+ SPF Claim Payment</span>
+                  <span className="font-bold text-emerald-600">
+                    +{formatINR(inspectRow.claimPayment)}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-violet-100">
+                  <span className="text-slate-600">
+                    - Ads ({adsMode === "sku" ? "SKU-wise" : "Pro-rata Payment"})
+                  </span>
+                  <span className="font-bold text-amber-600">
+                    -{formatINR(inspectRow.adsCost)}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-violet-100">
+                  <span className="text-slate-600">- Product &amp; Packaging COGS</span>
+                  <span className="font-bold text-rose-600">
+                    {inspectRow.cogs !== null
+                      ? `-${formatINR(inspectRow.cogs)}`
+                      : "Not Entered"}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 font-extrabold text-base">
+                  <span>Net P&amp;L</span>
+                  <span
+                    className={
+                      inspectRow.netPnl !== null && inspectRow.netPnl >= 0
+                        ? "text-emerald-600"
+                        : "text-rose-600"
+                    }
+                  >
+                    {inspectRow.netPnl !== null
+                      ? formatINR(inspectRow.netPnl)
+                      : "Unverified"}
+                  </span>
+                </div>
+              </div>
+
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Underlying Orders ({inspectRow.ordersList?.length ?? 0})
+              </h4>
+              <div className="space-y-2">
+                {(inspectRow.ordersList ?? []).slice(0, 30).map((ord, idx) => (
+                  <div
+                    key={`${ord.orderItemId}-${idx}`}
+                    className="rounded-xl glass-subtle p-3 text-xs flex items-center justify-between"
+                  >
+                    <div>
+                      <div className="font-mono font-bold text-slate-800">
+                        {ord.orderId}
+                      </div>
+                      <div className="text-slate-500">
+                        {ord.orderDate} • {ord.status} • Qty {ord.quantity}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-bold text-slate-900">
+                        {formatINR(ord.settlement, 0)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Sales {formatINR(ord.netSales, 0)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

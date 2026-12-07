@@ -1,0 +1,4 @@
+2026-11-01,,,,,,,,,,,,,,,,,,,
+2026-11-30,,,,,,,,,,,,,,,,,,,
+campaign_id,campaign_name,ad_group_id,ad_group_name,banner_id,banner_spend,views,clicks,CTR,average_cpc,DIRECT PPV,INDIRECT PPV,DIRECT UNITS,INDIRECT UNITS,CVR,DIRECT REVENUE,INDIRECT REVENUE,Direct ROI,Indirect ROI,SUM(ntb_users)
+PCA-1,Brand Banner Nov,AG-PCA,Main Banner,BAN-1,100,4000,80,2.0,1.25,10,5,1,1,2.5,400,100,4.0,1.0,2

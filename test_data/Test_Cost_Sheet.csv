@@ -1,0 +1,6 @@
+sku,product_name,selling_gst,date,product_cost,packaging_cost,gst_percent,packaging_gst_percent,claim,is_product_cost_with_gst,return_loss_percent,rto_packaging_loss,total_tax,total_cost
+SKU-ALPHA,Alpha Product,18,2026-11-01,500,20,18,18,50,No,0,0,,
+SKU-BETA,Beta Product,18,2026-11-01,300,15,18,18,50,No,0,15,,
+SKU-GAMMA,Gamma Product,18,2026-11-01,200,10,18,18,50,No,50,0,,
+SKU-DELTA,Delta Product,18,2026-11-01,250,10,18,18,50,No,0,0,,
+SKU-OMEGA,Omega Product (Uncosted),18,2026-11-01,0,0,18,18,50,No,0,0,,
