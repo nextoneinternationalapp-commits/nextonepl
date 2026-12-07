@@ -60,8 +60,8 @@ export default function LoginPage() {
           <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-white/40 to-transparent" />
 
           <div className="relative flex flex-col items-center text-center">
-            <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#a78bfa] text-white flex items-center justify-center shadow-xl shadow-violet-600/35 ring-2 ring-white/60 mb-4">
-              <Sparkles className="h-8 w-8" />
+            <div className="h-16 w-16 rounded-2xl overflow-hidden shadow-xl shadow-violet-600/35 ring-2 ring-white/60 mb-4">
+              <img src="/icon.svg" alt="Nexton Logo" className="h-full w-full object-cover" />
             </div>
             <span className="text-[10px] font-extrabold uppercase tracking-widest text-violet-900 bg-white/65 backdrop-blur-md border border-white/70 px-3.5 py-1 rounded-full mb-2.5 shadow-xs">
               Protected Workspace

@@ -120,8 +120,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             )}
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-10 w-10 shrink-0 rounded-2xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#a78bfa] flex items-center justify-center text-white shadow-lg shadow-violet-500/30">
-                <Sparkles className="h-5 w-5" />
+              <div className="h-10 w-10 shrink-0 rounded-2xl overflow-hidden shadow-lg shadow-violet-500/30">
+                <img src="/icon.svg" alt="Nexton Logo" className="h-full w-full object-cover" />
               </div>
               {!collapsed && (
                 <motion.div
