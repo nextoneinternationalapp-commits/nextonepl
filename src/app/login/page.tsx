@@ -47,38 +47,40 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="relative min-h-screen w-full flex items-center justify-center lg:justify-end p-4 lg:pr-24 overflow-hidden">
+    <div className="relative min-h-screen w-full flex items-center justify-center lg:justify-end p-4 sm:p-8 lg:pr-20 overflow-hidden">
       <LavenderScene3D />
 
       <motion.div
         initial={{ opacity: 0, y: 18, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.45, ease: "easeOut" }}
-        className="w-full max-w-md"
+        className="w-full max-w-lg"
       >
-        <div className="rounded-3xl bg-white/80 backdrop-blur-2xl border border-white/90 shadow-2xl shadow-violet-900/15 p-8 space-y-6">
-          <div className="flex flex-col items-center text-center">
-            <div className="h-14 w-14 rounded-2xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#a78bfa] text-white flex items-center justify-center shadow-lg shadow-violet-500/30 mb-3">
-              <Sparkles className="h-7 w-7" />
+        <div className="relative rounded-[2rem] bg-white/35 backdrop-blur-2xl border border-white/65 ring-1 ring-white/40 shadow-[0_28px_70px_-15px_rgba(76,29,149,0.32)] p-9 sm:p-11 space-y-7 overflow-hidden">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-white/40 to-transparent" />
+
+          <div className="relative flex flex-col items-center text-center">
+            <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-[#6d28d9] via-[#7c3aed] to-[#a78bfa] text-white flex items-center justify-center shadow-xl shadow-violet-600/35 ring-2 ring-white/60 mb-4">
+              <Sparkles className="h-8 w-8" />
             </div>
-            <span className="text-[10px] font-extrabold uppercase tracking-widest text-violet-600 bg-violet-100/80 px-3 py-0.5 rounded-full mb-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-violet-900 bg-white/65 backdrop-blur-md border border-white/70 px-3.5 py-1 rounded-full mb-2.5 shadow-xs">
               Protected Workspace
             </span>
-            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+            <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 drop-shadow-xs">
               Nexton P&amp;L
             </h1>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs sm:text-sm font-medium text-slate-700 mt-1.5">
               Sign in with your User ID &amp; Password to access live Turso analytics
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="relative space-y-5">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-800 mb-2">
                 User ID
               </label>
               <div className="relative">
-                <User className="h-4 w-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <User className="h-4 w-4 text-violet-700 absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   autoComplete="username"
@@ -86,17 +88,17 @@ export default function LoginPage() {
                   onChange={(e) => setLoginId(e.target.value)}
                   placeholder="Enter your User ID"
                   required
-                  className="w-full rounded-xl border border-violet-200/80 bg-white/90 pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200 transition"
+                  className="w-full rounded-2xl border border-white/75 bg-white/65 backdrop-blur-md pl-11 pr-4 py-3 text-sm font-semibold text-slate-900 placeholder:text-slate-500 outline-none focus:bg-white/90 focus:border-violet-500 focus:ring-2 focus:ring-violet-300/60 transition shadow-inner"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-800 mb-2">
                 Password
               </label>
               <div className="relative">
-                <Lock className="h-4 w-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Lock className="h-4 w-4 text-violet-700 absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
@@ -104,13 +106,13 @@ export default function LoginPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
                   required
-                  className="w-full rounded-xl border border-violet-200/80 bg-white/90 pl-10 pr-10 py-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200 transition"
+                  className="w-full rounded-2xl border border-white/75 bg-white/65 backdrop-blur-md pl-11 pr-11 py-3 text-sm font-semibold text-slate-900 placeholder:text-slate-500 outline-none focus:bg-white/90 focus:border-violet-500 focus:ring-2 focus:ring-violet-300/60 transition shadow-inner"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-violet-700 transition cursor-pointer"
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 rounded-xl text-slate-600 hover:text-violet-800 hover:bg-white/60 transition cursor-pointer"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" />
@@ -122,7 +124,7 @@ export default function LoginPage() {
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+              <div className="rounded-2xl bg-rose-50/90 backdrop-blur-md border border-rose-200 px-4 py-3 text-xs font-bold text-rose-700">
                 {error}
               </div>
             )}
@@ -130,7 +132,7 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#8b5cf6] py-3 text-sm font-extrabold text-white shadow-lg shadow-violet-500/30 hover:opacity-95 transition cursor-pointer disabled:opacity-80"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#8b5cf6] py-3.5 text-sm font-extrabold text-white shadow-xl shadow-violet-600/35 hover:opacity-95 hover:scale-[1.01] transition cursor-pointer disabled:opacity-80"
             >
               {optimisticStage === "entering"
                 ? "Verified! Opening Workspace..."
@@ -142,7 +144,7 @@ export default function LoginPage() {
 
             {optimisticStage !== "" && (
               <div className="space-y-1.5 pt-1">
-                <div className="h-1.5 w-full rounded-full bg-violet-100 overflow-hidden">
+                <div className="h-1.5 w-full rounded-full bg-white/60 overflow-hidden">
                   <motion.div
                     initial={{ width: "20%" }}
                     animate={{ width: optimisticStage === "entering" ? "100%" : "68%" }}
@@ -150,7 +152,7 @@ export default function LoginPage() {
                     className="h-full rounded-full bg-gradient-to-r from-violet-600 via-purple-500 to-emerald-400"
                   />
                 </div>
-                <p className="text-[11px] font-semibold text-center text-violet-700">
+                <p className="text-[11px] font-bold text-center text-violet-900">
                   {optimisticStage === "entering"
                     ? "Accounts synced! Launching Dashboard..."
                     : "Connecting to Mumbai Turso cluster..."}
@@ -159,8 +161,8 @@ export default function LoginPage() {
             )}
           </form>
 
-          <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-500 pt-1 border-t border-violet-100">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+          <div className="relative flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 pt-2 border-t border-white/50">
+            <ShieldCheck className="h-4 w-4 text-emerald-700" />
             <span>Session stays signed in until you click Logout</span>
           </div>
         </div>
