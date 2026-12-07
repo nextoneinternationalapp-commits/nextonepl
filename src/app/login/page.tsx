@@ -47,7 +47,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="relative min-h-screen w-full flex items-center justify-center p-4 overflow-hidden">
+    <div className="relative min-h-screen w-full flex items-center justify-center lg:justify-end p-4 lg:pr-24 overflow-hidden">
       <LavenderScene3D />
 
       <motion.div
