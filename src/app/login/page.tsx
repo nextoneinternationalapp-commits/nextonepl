@@ -67,7 +67,7 @@ export default function LoginPage() {
               Protected Workspace
             </span>
             <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 drop-shadow-xs">
-              Nexton P&amp;L
+              Nexton Tool
             </h1>
             <p className="text-xs sm:text-sm font-medium text-slate-700 mt-1.5">
               Sign in with your User ID &amp; Password to access live Turso analytics
