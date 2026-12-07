@@ -87,19 +87,29 @@ function normSku(val: string | null | undefined): string {
     .toLowerCase();
 }
 
-export async function computeAccountPnl(opts: PnlOptions) {
+export async function fetchAccountRawData(accountId: string) {
   const db = getDb();
+  const [allRawOrders, allRawSettlements, costRows, allAdRows] = await Promise.all([
+    db.select().from(orders).where(eq(orders.accountId, accountId)),
+    db.select().from(settlements).where(eq(settlements.accountId, accountId)),
+    db.select().from(skuCosts).where(eq(skuCosts.accountId, accountId)),
+    db.select().from(adsReports).where(eq(adsReports.accountId, accountId)),
+  ]);
+  return { allRawOrders, allRawSettlements, costRows, allAdRows };
+}
+
+export async function computeAccountPnl(
+  opts: PnlOptions & {
+    preloaded?: Awaited<ReturnType<typeof fetchAccountRawData>>;
+  }
+) {
   const adsMode = opts.adsMode ?? "sku";
   const dateMode = opts.dateMode ?? "order";
   const platform = opts.platform ?? "all";
   const includeTax = opts.includeTax ?? false;
 
-  const [allRawOrders, allRawSettlements, costRows, allAdRows] = await Promise.all([
-    db.select().from(orders).where(eq(orders.accountId, opts.accountId)),
-    db.select().from(settlements).where(eq(settlements.accountId, opts.accountId)),
-    db.select().from(skuCosts).where(eq(skuCosts.accountId, opts.accountId)),
-    db.select().from(adsReports).where(eq(adsReports.accountId, opts.accountId)),
-  ]);
+  const { allRawOrders, allRawSettlements, costRows, allAdRows } =
+    opts.preloaded ?? (await fetchAccountRawData(opts.accountId));
 
   // Collect all available YYYY-MM months across orders & settlements
   const monthSet = new Set<string>();

@@ -8,6 +8,7 @@ import {
   useCallback,
   useMemo,
 } from "react";
+import { usePathname } from "next/navigation";
 
 export interface AccountItem {
   id: string;
@@ -64,6 +65,7 @@ export function formatMonthLabel(ym: string): string {
 }
 
 export function AccountProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [loadingAccounts, setLoadingAccounts] = useState(true);
@@ -72,17 +74,43 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [switchingAccountName, setSwitchingAccountName] = useState<string | null>(null);
 
+  // Instant 0ms hydration from cached accounts before network finishes
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const cached = localStorage.getItem("nexton_accounts_cache");
+      const savedId = localStorage.getItem("nexton_selected_account");
+      if (cached) {
+        const parsed = JSON.parse(cached) as AccountItem[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setAccounts(parsed);
+          setSelectedAccountId((prev) => {
+            if (prev && parsed.some((a) => a.id === prev)) return prev;
+            if (savedId && parsed.some((a) => a.id === savedId)) return savedId;
+            return parsed[0]?.id ?? "";
+          });
+          setLoadingAccounts(false);
+        }
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+  }, []);
+
   const refreshAccounts = useCallback(async () => {
     if (typeof window !== "undefined" && window.location.pathname === "/login") {
       setLoadingAccounts(false);
       return;
     }
     try {
-      const res = await fetch("/api/accounts");
+      const res = await fetch("/api/accounts", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       const list: AccountItem[] = data.accounts ?? [];
       setAccounts(list);
+      if (typeof window !== "undefined") {
+        localStorage.setItem("nexton_accounts_cache", JSON.stringify(list));
+      }
       const savedId =
         typeof window !== "undefined"
           ? localStorage.getItem("nexton_selected_account")
@@ -98,8 +126,10 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshAccounts();
-  }, [refreshAccounts]);
+    if (pathname !== "/login") {
+      refreshAccounts();
+    }
+  }, [pathname, refreshAccounts]);
 
   const handleSelectAccount = useCallback(
     (id: string) => {

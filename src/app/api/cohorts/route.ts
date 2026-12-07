@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { computeAccountPnl } from "@/lib/pnl-engine";
+import { computeAccountPnl, fetchAccountRawData } from "@/lib/pnl-engine";
 
 export const maxDuration = 60;
 
@@ -28,15 +28,18 @@ export async function GET(req: Request) {
       endDate = `${selectedMonth}-${String(lastDay).padStart(2, "0")}`;
     }
 
+    const preloaded = await fetchAccountRawData(accountId);
+
     const activeView = await computeAccountPnl({
       accountId,
       startDate,
       endDate,
       dateMode,
       adsMode: "sku",
+      preloaded,
     });
 
-    // 2. Build Month-by-Month Cohort Matrix across all availableMonths
+    // 2. Build Month-by-Month Cohort Matrix across all availableMonths (in-memory, 0 extra DB calls!)
     const matrix = await Promise.all(
       activeView.availableMonths.map(async (ym) => {
         const [y, m] = ym.split("-").map(Number);
@@ -50,6 +53,7 @@ export async function GET(req: Request) {
           endDate: mEnd,
           dateMode: "order",
           adsMode: "sku",
+          preloaded,
         });
 
         let paidSameMonth = 0;

@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { createHmac } from "crypto";
+import { asc } from "drizzle-orm";
+import { getDb } from "@/db";
+import { accounts } from "@/db/schema";
 
 function signToken(payload: string, secret: string) {
   return createHmac("sha256", secret).update(payload).digest("hex");
@@ -28,11 +31,23 @@ export async function POST(req: Request) {
     const sig = signToken(payload, secret);
     const token = `${payload}.${sig}`;
 
+    // Pre-warm Turso & return accounts immediately so post-login UI is instant
+    let accountList: (typeof accounts.$inferSelect)[] = [];
+    try {
+      const db = getDb();
+      accountList = await db
+        .select()
+        .from(accounts)
+        .orderBy(asc(accounts.createdAt));
+    } catch {
+      // Non-fatal: AccountContext will fetch /api/accounts if pre-fetch fails
+    }
+
     const isHttps =
       req.headers.get("x-forwarded-proto") === "https" ||
       new URL(req.url).protocol === "https:";
 
-    const res = NextResponse.json({ ok: true, id: loginId });
+    const res = NextResponse.json({ ok: true, id: loginId, accounts: accountList });
     res.cookies.set("nexton_session", token, {
       httpOnly: true,
       sameSite: "lax",

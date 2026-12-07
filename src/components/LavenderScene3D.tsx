@@ -36,8 +36,8 @@ export function LavenderScene3D() {
     lilacLight.position.set(-6, 4, 4);
     scene.add(lilacLight);
 
-    // Flowing 3D natural lavender hills mesh
-    const planeGeo = new THREE.PlaneGeometry(38, 28, 72, 54);
+    // Flowing 3D natural lavender hills mesh (optimized 36x26 for silky 60fps)
+    const planeGeo = new THREE.PlaneGeometry(38, 28, 36, 26);
     planeGeo.rotateX(-Math.PI / 2.2);
     const posAttr = planeGeo.attributes.position as THREE.BufferAttribute;
     const baseY = new Float32Array(posAttr.count);

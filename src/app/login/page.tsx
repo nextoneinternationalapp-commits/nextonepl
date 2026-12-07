@@ -13,11 +13,13 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [optimisticStage, setOptimisticStage] = useState<"" | "verifying" | "entering">("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setLoading(true);
+    setOptimisticStage("verifying");
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
@@ -27,13 +29,19 @@ export default function LoginPage() {
       if (!res.ok) {
         const data = await res.json();
         setError(data.error || "Invalid User ID or Password");
+        setOptimisticStage("");
+        setLoading(false);
         return;
       }
-      router.push("/");
-      router.refresh();
+      const data = await res.json();
+      if (Array.isArray(data.accounts) && typeof window !== "undefined") {
+        localStorage.setItem("nexton_accounts_cache", JSON.stringify(data.accounts));
+      }
+      setOptimisticStage("entering");
+      router.replace("/");
     } catch {
       setError("Network error while signing in. Please try again.");
-    } finally {
+      setOptimisticStage("");
       setLoading(false);
     }
   };
@@ -122,11 +130,33 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#8b5cf6] py-3 text-sm font-extrabold text-white shadow-lg shadow-violet-500/30 hover:opacity-95 transition cursor-pointer disabled:opacity-60"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#8b5cf6] py-3 text-sm font-extrabold text-white shadow-lg shadow-violet-500/30 hover:opacity-95 transition cursor-pointer disabled:opacity-80"
             >
-              {loading ? "Signing in..." : "Sign In to Workspace"}
+              {optimisticStage === "entering"
+                ? "Verified! Opening Workspace..."
+                : optimisticStage === "verifying"
+                  ? "Verifying & Preloading Accounts..."
+                  : "Sign In to Workspace"}
               <ArrowRight className="h-4 w-4" />
             </button>
+
+            {optimisticStage !== "" && (
+              <div className="space-y-1.5 pt-1">
+                <div className="h-1.5 w-full rounded-full bg-violet-100 overflow-hidden">
+                  <motion.div
+                    initial={{ width: "20%" }}
+                    animate={{ width: optimisticStage === "entering" ? "100%" : "68%" }}
+                    transition={{ duration: 0.35, ease: "easeOut" }}
+                    className="h-full rounded-full bg-gradient-to-r from-violet-600 via-purple-500 to-emerald-400"
+                  />
+                </div>
+                <p className="text-[11px] font-semibold text-center text-violet-700">
+                  {optimisticStage === "entering"
+                    ? "Accounts synced! Launching Dashboard..."
+                    : "Connecting to Mumbai Turso cluster..."}
+                </p>
+              </div>
+            )}
           </form>
 
           <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-500 pt-1 border-t border-violet-100">
