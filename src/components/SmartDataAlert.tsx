@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useAccount } from "@/components/AccountContext";
+import { useAccount, ENABLE_SETTLED_ONLY_UI } from "@/components/AccountContext";
 import { formatINR } from "@/lib/utils";
 import { AlertTriangle, CheckCircle2, UploadCloud, ShieldCheck } from "lucide-react";
 
@@ -25,6 +25,7 @@ export function SmartDataAlert({
 }) {
   const { settledOnly, setSettledOnly } = useAccount();
 
+  if (!ENABLE_SETTLED_ONLY_UI) return null;
   if (!diagnostics || diagnostics.totalActiveOrders === 0) return null;
 
   const isPartial = diagnostics.settledPct < 85 && diagnostics.pendingOrders > 0;

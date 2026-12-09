@@ -19,6 +19,7 @@ export interface AccountItem {
 }
 
 export type DateMode = "order" | "settlement";
+export const ENABLE_SETTLED_ONLY_UI = false;
 
 interface AccountContextValue {
   accounts: AccountItem[];
