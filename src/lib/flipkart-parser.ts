@@ -82,6 +82,13 @@ function cleanSku(val: unknown): string {
   return str(val).replace(/^SKU:\s*/i, "").trim();
 }
 
+function cleanOrderItemId(val: unknown): string {
+  return str(val)
+    .replace(/^"+|"+$/g, "")
+    .replace(/^OI:\s*/i, "")
+    .trim();
+}
+
 function normalizeDate(val: unknown): string {
   if (typeof val === "number" && val > 20000) {
     // Excel serial date
@@ -182,10 +189,10 @@ export function parseWorkbookForUpload(
       wb.SheetNames[0];
     const { headers, rows } = sheetToRowsSmart(wb.Sheets[sheetName]);
     const orders: NormalizedOrder[] = rows
-      .filter((r) => str(r["order_item_id"] ?? r["Order Item ID"]) !== "")
+      .filter((r) => cleanOrderItemId(r["order_item_id"] ?? r["Order Item ID"]) !== "")
       .map((r) => ({
         orderId: str(r["order_id"] ?? r["Order ID"]),
-        orderItemId: str(r["order_item_id"] ?? r["Order Item ID"]),
+        orderItemId: cleanOrderItemId(r["order_item_id"] ?? r["Order Item ID"]),
         sku: cleanSku(r["sku"] ?? r["SKU"]),
         orderDate: normalizeDate(r["order_date"] ?? r["Order Date"]),
         status: str(r["order_item_status"] ?? r["Order Item Status"] ?? "DELIVERED").toUpperCase(),
@@ -217,7 +224,7 @@ export function parseWorkbookForUpload(
     const settlements: NormalizedSettlement[] = [];
 
     for (const r of rows) {
-      const orderItemId = str(r["Order Item ID"] ?? r["order_item_id"]);
+      const orderItemId = cleanOrderItemId(r["Order Item ID"] ?? r["order_item_id"]);
       if (!orderItemId) continue;
 
       const eventType = str(r["Event Type"] ?? r["Event Sub Type"]).toLowerCase();
@@ -282,7 +289,7 @@ export function parseWorkbookForUpload(
     if (cashbackSheetName) {
       const cb = sheetToRowsSmart(wb.Sheets[cashbackSheetName]);
       for (const r of cb.rows) {
-        const orderItemId = str(r["Order Item ID"]);
+        const orderItemId = cleanOrderItemId(r["Order Item ID"]);
         if (!orderItemId) continue;
         settlements.push({
           orderItemId,

@@ -87,6 +87,13 @@ function normSku(val: string | null | undefined): string {
     .toLowerCase();
 }
 
+function normOrderItemId(val: string | null | undefined): string {
+  return String(val ?? "")
+    .replace(/^"+|"+$/g, "")
+    .replace(/^OI:\s*/i, "")
+    .trim();
+}
+
 export async function fetchAccountRawData(accountId: string) {
   const db = getDb();
   const [allRawOrders, allRawSettlements, costRows, allAdRows] = await Promise.all([
@@ -140,13 +147,13 @@ export async function computeAccountPnl(
 
   const settledItemIdFilter =
     dateMode === "settlement" && (opts.startDate || opts.endDate)
-      ? new Set(settlementRows.map((s) => s.orderItemId))
+      ? new Set(settlementRows.map((s) => normOrderItemId(s.orderItemId)))
       : null;
 
   // Filter orders by orderDate (in Cohort mode) or by settledItemIdFilter (in Settlement mode)
   const rawOrderRows = allRawOrders.filter((o) => {
     if (settledItemIdFilter) {
-      return settledItemIdFilter.has(o.orderItemId);
+      return settledItemIdFilter.has(normOrderItemId(o.orderItemId));
     }
     if (opts.startDate && o.orderDate < opts.startDate) return false;
     if (opts.endDate && o.orderDate > opts.endDate) return false;
@@ -174,12 +181,13 @@ export async function computeAccountPnl(
             : !src.includes("shopsy");
         });
 
-  // Merge Order.xlsx + Payment.xlsx (Sales Report) by orderItemId so quantities are NEVER double-counted!
+  // Merge Order.xlsx + Payment.xlsx (Sales Report) by normalized orderItemId so quantities are NEVER double-counted!
   const mergedOrderMap = new Map<string, (typeof rawCombined)[number]>();
   for (const o of rawCombined) {
-    const prev = mergedOrderMap.get(o.orderItemId);
+    const itemKey = normOrderItemId(o.orderItemId);
+    const prev = mergedOrderMap.get(itemKey);
     if (!prev) {
-      mergedOrderMap.set(o.orderItemId, { ...o });
+      mergedOrderMap.set(itemKey, { ...o, orderItemId: itemKey });
     } else {
       mergedOrderMap.set(o.orderItemId, {
         ...prev,
@@ -219,7 +227,8 @@ export async function computeAccountPnl(
   >();
 
   for (const s of settlementRows) {
-    const prev = settleByItem.get(s.orderItemId) ?? {
+    const sKey = normOrderItemId(s.orderItemId);
+    const prev = settleByItem.get(sKey) ?? {
       settlementValue: 0,
       mpFee: 0,
       gstOnFees: 0,
@@ -255,7 +264,7 @@ export async function computeAccountPnl(
         s.chargedWeightGrams
       );
     }
-    settleByItem.set(s.orderItemId, prev);
+    settleByItem.set(sKey, prev);
   }
 
   const costMap = new Map(costRows.map((c) => [normSku(c.sku), c]));
@@ -285,7 +294,8 @@ export async function computeAccountPnl(
     const displaySku = o.sku.replace(/^"+|"+$/g, "").replace(/^SKU:\s*/i, "").trim();
     const rawCost = costMap.get(skuKey);
     const cost = rawCost && rawCost.productCost > 0 ? rawCost : undefined;
-    const settle = settleByItem.get(o.orderItemId);
+    const itemKey = normOrderItemId(o.orderItemId);
+    const settle = settleByItem.get(itemKey);
     const status = o.status.toUpperCase();
 
     if (status !== "CANCELLED") {
@@ -416,7 +426,10 @@ export async function computeAccountPnl(
       });
     }
 
-    if (cost && row.cogs !== null) {
+    // Only charge COGS on orders that have settled or sales data (never charge full COGS on unpaid orders with ₹0 sales & ₹0 settlement!)
+    const hasFinancialData =
+      Boolean(settle) || o.grossSales > 0 || Math.abs(o.returnSales) > 0;
+    if (cost && row.cogs !== null && hasFinancialData) {
       const baseProduct =
         includeTax && !cost.isCostWithGst
           ? cost.productCost * (1 + cost.purchaseGstPct / 100)
