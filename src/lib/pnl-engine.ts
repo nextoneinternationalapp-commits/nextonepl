@@ -426,10 +426,9 @@ export async function computeAccountPnl(
       });
     }
 
-    // Only charge COGS on orders that have settled or sales data (never charge full COGS on unpaid orders with ₹0 sales & ₹0 settlement!)
-    const hasFinancialData =
-      Boolean(settle) || o.grossSales > 0 || Math.abs(o.returnSales) > 0;
-    if (cost && row.cogs !== null && hasFinancialData) {
+    // Only charge full DELIVERED COGS when the order actually has Gross Sales > 0 (never charge ₹500+ product COGS on a ₹14 cashback-only row with ₹0 sales!)
+    const hasSaleOrReturn = o.grossSales > 0 || Math.abs(o.returnSales) > 0;
+    if (cost && row.cogs !== null && (hasSaleOrReturn || Boolean(settle))) {
       const baseProduct =
         includeTax && !cost.isCostWithGst
           ? cost.productCost * (1 + cost.purchaseGstPct / 100)
@@ -438,7 +437,7 @@ export async function computeAccountPnl(
           : cost.productCost;
 
       let orderCogs = 0;
-      if (status === "DELIVERED" || status === "REPLACEMENT") {
+      if ((status === "DELIVERED" || status === "REPLACEMENT") && o.grossSales > 0) {
         orderCogs = (baseProduct + cost.packagingCost) * o.quantity;
       } else if (status === "RTO" || status === "RETURNED" || status === "RETURN") {
         orderCogs =
