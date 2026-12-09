@@ -189,21 +189,37 @@ export async function computeAccountPnl(
     if (!prev) {
       mergedOrderMap.set(itemKey, { ...o, orderItemId: itemKey });
     } else {
-      mergedOrderMap.set(o.orderItemId, {
+      const nextGross = prev.grossSales + o.grossSales;
+      const nextReturn = prev.returnSales + o.returnSales;
+      const oUpper = o.status.toUpperCase();
+      const prevUpper = prev.status.toUpperCase();
+      let mergedStatus = prev.status;
+      if (
+        oUpper === "RTO" ||
+        oUpper === "CANCELLED" ||
+        oUpper === "RETURNED" ||
+        oUpper === "RETURN"
+      ) {
+        mergedStatus = o.status;
+      } else if (
+        nextGross > 0 &&
+        Math.abs(nextReturn) >= nextGross &&
+        prevUpper === "DELIVERED"
+      ) {
+        mergedStatus = "RETURNED";
+      }
+
+      mergedOrderMap.set(itemKey, {
         ...prev,
-        grossSales: prev.grossSales + o.grossSales,
-        returnSales: prev.returnSales + o.returnSales,
+        orderItemId: itemKey,
+        grossSales: nextGross,
+        returnSales: nextReturn,
         offerAmount: Math.max(prev.offerAmount, o.offerAmount),
         sellerOfferShare: Math.max(prev.sellerOfferShare, o.sellerOfferShare),
         state: o.state || prev.state,
         pincode: o.pincode || prev.pincode,
         fulfilmentSource: prev.fulfilmentSource || o.fulfilmentSource,
-        // Prefer specific RTO/CANCELLED/RETURNED status from Order.xlsx
-        status:
-          o.status.toUpperCase() === "RTO" ||
-          o.status.toUpperCase() === "CANCELLED"
-            ? o.status
-            : prev.status,
+        status: mergedStatus,
       });
     }
   }
