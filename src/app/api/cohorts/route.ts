@@ -10,6 +10,7 @@ export async function GET(req: Request) {
     const dateMode =
       searchParams.get("dateMode") === "settlement" ? "settlement" : "order";
     const selectedMonth = searchParams.get("month") || "all";
+    const settledOnly = searchParams.get("settledOnly") === "true";
 
     if (!accountId) {
       return NextResponse.json(
@@ -36,6 +37,7 @@ export async function GET(req: Request) {
       endDate,
       dateMode,
       adsMode: "sku",
+      settledOnly,
       preloaded,
     });
 
@@ -53,6 +55,7 @@ export async function GET(req: Request) {
           endDate: mEnd,
           dateMode: "order",
           adsMode: "sku",
+          settledOnly,
           preloaded,
         });
 
@@ -117,6 +120,7 @@ export async function GET(req: Request) {
       ),
       activeTotalSkus: activeView.totalSkus,
       activeTopSkus,
+      dataDiagnostics: activeView.dataDiagnostics,
       matrix,
     });
   } catch (err) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { SmartDataAlert, type DataDiagnostics } from "@/components/SmartDataAlert";
 import {
   AreaChart,
   Area,
@@ -94,6 +95,7 @@ export default function DashboardPage() {
   const [skuRows, setSkuRows] = useState<
     { sku: string; netSales: number; netPnl: number | null }[]
   >([]);
+  const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
 
   const loadDashboard = useCallback(async () => {
     if (!selectedAccountId) return;
@@ -116,6 +118,7 @@ export default function DashboardPage() {
       setSkuRows(data.skuRows ?? []);
       setTrendData(data.trendData ?? []);
       setCohortMaturity(data.cohortMaturity ?? null);
+      setDataDiagnostics(data.dataDiagnostics ?? null);
     } else {
       setSummary(EMPTY_SUMMARY);
       setCostCoveragePct(0);
@@ -124,6 +127,7 @@ export default function DashboardPage() {
       setSkuRows([]);
       setTrendData([]);
       setCohortMaturity(null);
+      setDataDiagnostics(null);
     }
   }, [selectedAccountId, dateQueryParams, setAvailableMonths]);
 
@@ -264,6 +268,11 @@ export default function DashboardPage() {
           </Link>
         </div>
       </FadeIn>
+
+      {/* Smart Data Completeness & Upload Guidance Banner */}
+      {hasData && (
+        <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
+      )}
 
       {/* 3-Step Calculation Workflow (Nexton Motto) */}
       <FadeIn delay={0.04}>

@@ -31,6 +31,8 @@ interface AccountContextValue {
   setSelectedMonth: (m: string) => void;
   dateMode: DateMode;
   setDateMode: (mode: DateMode) => void;
+  settledOnly: boolean;
+  setSettledOnly: (v: boolean) => void;
   availableMonths: string[];
   setAvailableMonths: (months: string[]) => void;
   dateQueryParams: string;
@@ -49,6 +51,8 @@ const AccountContext = createContext<AccountContextValue>({
   setSelectedMonth: () => {},
   dateMode: "order",
   setDateMode: () => {},
+  settledOnly: false,
+  setSettledOnly: () => {},
   availableMonths: [],
   setAvailableMonths: () => {},
   dateQueryParams: "&dateMode=order",
@@ -71,6 +75,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [selectedMonth, setSelectedMonth] = useState("all");
   const [dateMode, setDateMode] = useState<DateMode>("order");
+  const [settledOnly, setSettledOnly] = useState(false);
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [switchingAccountName, setSwitchingAccountName] = useState<string | null>(null);
 
@@ -155,15 +160,16 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   );
 
   const dateQueryParams = useMemo(() => {
+    const settledParam = `&settledOnly=${settledOnly}`;
     if (selectedMonth === "all" || !/^\d{4}-\d{2}$/.test(selectedMonth)) {
-      return `&dateMode=${dateMode}`;
+      return `&dateMode=${dateMode}${settledParam}`;
     }
     const [y, m] = selectedMonth.split("-").map(Number);
     const lastDay = new Date(y, m, 0).getDate();
     const startDate = `${selectedMonth}-01`;
     const endDate = `${selectedMonth}-${String(lastDay).padStart(2, "0")}`;
-    return `&dateMode=${dateMode}&startDate=${startDate}&endDate=${endDate}`;
-  }, [selectedMonth, dateMode]);
+    return `&dateMode=${dateMode}${settledParam}&startDate=${startDate}&endDate=${endDate}`;
+  }, [selectedMonth, dateMode, settledOnly]);
 
   const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
   const selectedMonthLabel = formatMonthLabel(selectedMonth);
@@ -181,6 +187,8 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
         setSelectedMonth,
         dateMode,
         setDateMode,
+        settledOnly,
+        setSettledOnly,
         availableMonths,
         setAvailableMonths,
         dateQueryParams,

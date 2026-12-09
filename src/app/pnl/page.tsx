@@ -10,6 +10,7 @@ import {
   useAccount,
   formatMonthLabel,
 } from "@/components/AccountContext";
+import { SmartDataAlert, type DataDiagnostics } from "@/components/SmartDataAlert";
 import { formatINR, cn } from "@/lib/utils";
 import {
   SlidersHorizontal,
@@ -196,6 +197,7 @@ export default function PnlPage() {
     settledPct: number;
     payoutByMonth: { month: string; count: number; amount: number }[];
   } | null>(null);
+  const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
 
   const loadPnl = useCallback(async () => {
     if (!selectedAccountId) return;
@@ -214,6 +216,7 @@ export default function PnlPage() {
       setTopCampaigns(data.topCampaigns ?? []);
       setTopAdSkus(data.topAdSkus ?? []);
       setCohortMaturity(data.cohortMaturity ?? null);
+      setDataDiagnostics(data.dataDiagnostics ?? null);
     } else {
       setRows([]);
       setAdsSummary({
@@ -223,6 +226,7 @@ export default function PnlPage() {
       setTopCampaigns([]);
       setTopAdSkus([]);
       setCohortMaturity(null);
+      setDataDiagnostics(null);
     }
   }, [selectedAccountId, adsMode, hideUncosted, platform, includeTax, dateQueryParams, setAvailableMonths]);
 
@@ -569,6 +573,11 @@ export default function PnlPage() {
             />
           </div>
         </div>
+      )}
+
+      {/* Smart Data Completeness & Upload Guidance */}
+      {hasData && (
+        <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
       )}
 
       {/* Cohort Maturity Pill */}

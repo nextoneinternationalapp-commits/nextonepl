@@ -50,6 +50,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     refreshAccounts,
     selectedMonth,
     setSelectedMonth,
+    settledOnly,
+    setSettledOnly,
     availableMonths,
     switchingAccountName,
   } = useAccount();
@@ -344,6 +346,34 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                     </option>
                   )}
                 </select>
+              </div>
+
+              {/* Full Data Mode vs Settled-Only Mode Toggle */}
+              <div className="inline-flex items-center rounded-xl glass-subtle p-0.5 border border-violet-200/70 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setSettledOnly(false)}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg transition cursor-pointer",
+                    !settledOnly
+                      ? "bg-violet-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  Full Data
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettledOnly(true)}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg transition cursor-pointer",
+                    settledOnly
+                      ? "bg-emerald-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  Settled Only
+                </button>
               </div>
             </div>
 

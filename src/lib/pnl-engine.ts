@@ -11,6 +11,7 @@ export interface PnlOptions {
   verifiedCostOnly?: boolean;
   platform?: "all" | "flipkart" | "shopsy";
   includeTax?: boolean;
+  settledOnly?: boolean;
 }
 
 export interface CohortMaturity {
@@ -303,6 +304,8 @@ export async function computeAccountPnl(
     string,
     { month: string; count: number; amount: number }
   >();
+  const skuOrderCounts = new Map<string, { active: number; settled: number }>();
+  const settledOnly = Boolean(opts.settledOnly);
   const nowMs = Date.now();
 
   for (const o of orderRows) {
@@ -316,8 +319,11 @@ export async function computeAccountPnl(
 
     if (status !== "CANCELLED") {
       totalActiveOrders += 1;
+      const sc = skuOrderCounts.get(skuKey) ?? { active: 0, settled: 0 };
+      sc.active += o.quantity;
       if (settle) {
         settledOrders += 1;
+        sc.settled += o.quantity;
         for (const pm of settle.payoutMonths) {
           const prevPm = payoutMonthMap.get(pm.month) ?? {
             month: pm.month,
@@ -331,7 +337,29 @@ export async function computeAccountPnl(
       } else {
         pendingOrders += 1;
         pendingExpectedGross += o.grossSales;
+        if (status === "DELIVERED") {
+          const orderMs = Date.parse(o.orderDate);
+          const days = Number.isNaN(orderMs)
+            ? 0
+            : Math.max(0, Math.floor((nowMs - orderMs) / 86400000));
+          overdueOrders.push({
+            orderId: o.orderId,
+            orderItemId: o.orderItemId,
+            orderDate: o.orderDate,
+            sku: o.sku,
+            status: o.status,
+            daysOverdue: days,
+            priority: days >= 15 ? "high" : days >= 7 ? "medium" : "low",
+            expectedGross: o.grossSales,
+          });
+        }
       }
+      skuOrderCounts.set(skuKey, sc);
+    }
+
+    // In Settled-Only Mode, exclude unsettled orders from P&L, Funnel, and SKU table
+    if (settledOnly && !settle) {
+      continue;
     }
 
     // State RTO Aggregation
@@ -513,6 +541,8 @@ export async function computeAccountPnl(
     (acc, r) => acc + (r.netSales > 0 ? r.netSales : 0),
     0
   );
+  const globalSettledRatio =
+    settledOnly && totalActiveOrders > 0 ? settledOrders / totalActiveOrders : 1;
 
   for (const row of allRows) {
     const share =
@@ -521,11 +551,21 @@ export async function computeAccountPnl(
         : 0;
     if (adsMode === "sku") {
       const ad = skuAdsMap.get(normSku(row.sku));
-      row.adsCost = (ad?.spend ?? 0) + unattributedAds * share;
-      row.adGstCredit = (ad?.gst ?? 0) + unattributedAdsGst * share;
+      const counts = skuOrderCounts.get(normSku(row.sku));
+      const skuScale = settledOnly
+        ? counts && counts.active > 0
+          ? Math.min(1, counts.settled / counts.active)
+          : globalSettledRatio
+        : 1;
+      row.adsCost =
+        (ad?.spend ?? 0) * skuScale +
+        unattributedAds * globalSettledRatio * share;
+      row.adGstCredit =
+        (ad?.gst ?? 0) * skuScale +
+        unattributedAdsGst * globalSettledRatio * share;
     } else {
-      row.adsCost = totalAccountAds * share;
-      row.adGstCredit = totalAccountAdsGst * share;
+      row.adsCost = totalAccountAds * globalSettledRatio * share;
+      row.adGstCredit = totalAccountAdsGst * globalSettledRatio * share;
     }
 
     row.netPnl =
@@ -709,5 +749,15 @@ export async function computeAccountPnl(
     topAdSkus,
     stateRtoList,
     trendData,
+    dataDiagnostics: {
+      settledOnly,
+      totalActiveOrders,
+      settledOrders,
+      pendingOrders,
+      settledPct: cohortMaturity.settledPct,
+      fullAccountAds: totalAccountAds,
+      missingCostSkus: Math.max(0, totalSkus - costedSkus),
+      missingMpFees: summary.netSettlement > 0 && summary.mpFees === 0,
+    },
   };
 }

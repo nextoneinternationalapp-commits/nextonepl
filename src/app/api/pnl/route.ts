@@ -27,6 +27,7 @@ export async function GET(req: Request) {
         ? platformParam
         : "all";
     const includeTax = searchParams.get("includeTax") === "true";
+    const settledOnly = searchParams.get("settledOnly") === "true";
 
     const result = await computeAccountPnl({
       accountId,
@@ -37,6 +38,7 @@ export async function GET(req: Request) {
       verifiedCostOnly,
       platform,
       includeTax,
+      settledOnly,
     });
 
     return NextResponse.json(result);

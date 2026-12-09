@@ -9,6 +9,7 @@ import {
   AnimatedBar,
 } from "@/components/MotionPrimitives";
 import { useAccount, formatMonthLabel } from "@/components/AccountContext";
+import { SmartDataAlert, type DataDiagnostics } from "@/components/SmartDataAlert";
 import { formatINR, cn } from "@/lib/utils";
 import {
   CalendarRange,
@@ -61,6 +62,7 @@ export default function CohortsPage() {
     selectedMonthLabel,
     dateMode,
     setDateMode,
+    settledOnly,
     availableMonths,
     setAvailableMonths,
   } = useAccount();
@@ -102,6 +104,7 @@ export default function CohortsPage() {
   });
   const [missingCostSkus, setMissingCostSkus] = useState(0);
   const [topSkus, setTopSkus] = useState<CohortSkuItem[]>([]);
+  const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
   const [matrix, setMatrix] = useState<MatrixRow[]>([]);
 
   const loadCohorts = useCallback(async () => {
@@ -109,7 +112,7 @@ export default function CohortsPage() {
     setLoading(true);
     try {
       const res = await fetch(
-        `/api/cohorts?accountId=${selectedAccountId}&month=${selectedMonth}&dateMode=${dateMode}`
+        `/api/cohorts?accountId=${selectedAccountId}&month=${selectedMonth}&dateMode=${dateMode}&settledOnly=${settledOnly}`
       );
       if (!res.ok) return;
       const data = await res.json();
@@ -126,11 +129,12 @@ export default function CohortsPage() {
       }
       setMissingCostSkus(data.activeMissingCostSkus ?? 0);
       setTopSkus(data.activeTopSkus ?? []);
+      setDataDiagnostics(data.dataDiagnostics ?? null);
       setMatrix(data.matrix ?? []);
     } finally {
       setLoading(false);
     }
-  }, [selectedAccountId, selectedMonth, dateMode, setAvailableMonths]);
+  }, [selectedAccountId, selectedMonth, dateMode, settledOnly, setAvailableMonths]);
 
   useEffect(() => {
     loadCohorts();
@@ -375,6 +379,9 @@ export default function CohortsPage() {
       </HoverCard>
 
       {/* Selected Month Diagnostics & Issue Detector */}
+      {hasData && (
+        <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
+      )}
       <HoverCard className="p-5 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
