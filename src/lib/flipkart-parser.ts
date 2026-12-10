@@ -1,6 +1,6 @@
 import * as XLSX from "xlsx";
 
-export type UploadType = "payments" | "orders" | "ads" | "cost_sheet";
+export type UploadType = "orders" | "payments" | "ads" | "cost_sheet";
 
 export interface NormalizedOrder {
   orderId: string;
@@ -37,7 +37,7 @@ export interface NormalizedSettlement {
 }
 
 export interface NormalizedAd {
-  reportType: "PLA" | "PCA" | "GOOGLE";
+  reportType: "PAL" | "PCA";
   campaignName: string | null;
   sku: string | null;
   reportDate: string | null;
@@ -75,11 +75,11 @@ function num(val: unknown): number {
 
 function str(val: unknown): string {
   if (val === null || val === undefined) return "";
-  return String(val).replace(/^"+|"+$/g, "").trim();
+  return String(val).replace(/\s+/g, " ").trim();
 }
 
 function cleanSku(val: unknown): string {
-  return str(val).replace(/^SKU:\s*/i, "").trim();
+  return str(val).replace(/^"+|"+$/g, "").replace(/^SKU:\s*/i, "").trim();
 }
 
 function cleanOrderItemId(val: unknown): string {
@@ -91,7 +91,6 @@ function cleanOrderItemId(val: unknown): string {
 
 function normalizeDate(val: unknown): string {
   if (typeof val === "number" && val > 20000) {
-    // Excel serial date
     const d = XLSX.SSF.parse_date_code(val);
     if (d) {
       return `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
@@ -100,11 +99,84 @@ function normalizeDate(val: unknown): string {
   const s = str(val);
   if (!s) return new Date().toISOString().slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  // Handle DD-MM-YYYY or DD/MM/YYYY
+  const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
   const parsed = Date.parse(s);
   if (!Number.isNaN(parsed)) {
     return new Date(parsed).toISOString().slice(0, 10);
   }
   return s.slice(0, 10);
+}
+
+/** Normalizes any header name: lowercase, strips "(Rs.)" / "(INR)" / "(g)", collapses punctuation */
+function normKey(k: string): string {
+  return k
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+const KNOWN_HEADER_KEYWORDS = new Set([
+  "order id",
+  "order item id",
+  "sku",
+  "seller sku",
+  "sku id",
+  "order date",
+  "order item status",
+  "quantity",
+  "item quantity",
+  "bank settlement value",
+  "settlement value",
+  "neft id",
+  "payment date",
+  "settlement date",
+  "buyer invoice date",
+  "final invoice amount",
+  "event type",
+  "commission fee",
+  "commission",
+  "fixed fee",
+  "collection fee",
+  "shipping charges",
+  "shipping fee",
+  "reverse shipping fee",
+  "marketplace fee",
+  "total tcs deducted",
+  "tcs",
+  "tds amount",
+  "tds",
+  "campaign name",
+  "ad spend",
+  "banner spend",
+  "product cost",
+  "packaging cost",
+  "invoice amount",
+  "invoice date",
+]);
+
+function pick(normRow: Record<string, unknown>, aliases: string[]): unknown {
+  for (const a of aliases) {
+    const na = normKey(a);
+    if (normRow[na] !== undefined && str(normRow[na]) !== "") {
+      return normRow[na];
+    }
+  }
+  // Substring fallback (e.g. "final invoice amount price after discount..." or "total marketplace fee")
+  const keys = Object.keys(normRow);
+  for (const a of aliases) {
+    const na = normKey(a);
+    if (na.length < 4) continue;
+    const matchKey = keys.find(
+      (k) => (k.includes(na) || na.includes(k)) && str(normRow[k]) !== ""
+    );
+    if (matchKey) return normRow[matchKey];
+  }
+  return undefined;
 }
 
 /**
@@ -126,54 +198,179 @@ function fixSheetRef(sheet: XLSX.WorkSheet) {
   });
 }
 
-/**
- * Reads a sheet where the header row might be on row 1 OR row 3 (like PCA/PAL CSVs
- * which have 2 metadata date rows at the top).
- */
-function sheetToRowsSmart(sheet: XLSX.WorkSheet): {
+interface SmartSheetData {
+  sheetName: string;
   headers: string[];
+  normHeaders: string[];
   rows: Record<string, unknown>[];
+  normRows: Record<string, unknown>[];
   metaDate: string | null;
-} {
+  keywordScore: number;
+}
+
+function sheetToRowsSmart(
+  sheet: XLSX.WorkSheet,
+  sheetName = ""
+): SmartSheetData {
   fixSheetRef(sheet);
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     defval: "",
   });
-  if (matrix.length === 0) return { headers: [], rows: [], metaDate: null };
+  if (matrix.length === 0) {
+    return {
+      sheetName,
+      headers: [],
+      normHeaders: [],
+      rows: [],
+      normRows: [],
+      metaDate: null,
+      keywordScore: 0,
+    };
+  }
 
-  // Find header row (first row with >= 5 non-empty cells)
+  // Scan up to first 12 rows to find the TRUE header row (handles multi-row grouped headers in Flipkart Payments!)
   let headerIdx = 0;
-  for (let i = 0; i < Math.min(5, matrix.length); i++) {
-    const nonEmpty = (matrix[i] || []).filter((c) => str(c) !== "").length;
-    if (nonEmpty >= 5) {
+  let bestScore = -1;
+  let bestNonEmpty = 0;
+
+  for (let i = 0; i < Math.min(12, matrix.length); i++) {
+    const rowCells = (matrix[i] || []).map((c) => str(c)).filter(Boolean);
+    if (rowCells.length < 2) continue;
+
+    let kwScore = 0;
+    for (const cell of rowCells) {
+      const nk = normKey(cell);
+      if (KNOWN_HEADER_KEYWORDS.has(nk)) kwScore += 2;
+      else {
+        for (const kw of KNOWN_HEADER_KEYWORDS) {
+          if (kw.length >= 5 && nk.includes(kw)) {
+            kwScore += 1;
+            break;
+          }
+        }
+      }
+    }
+
+    if (
+      kwScore > bestScore ||
+      (kwScore === bestScore && bestScore === 0 && rowCells.length > bestNonEmpty && rowCells.length >= 4)
+    ) {
+      bestScore = kwScore;
+      bestNonEmpty = rowCells.length;
       headerIdx = i;
-      break;
     }
   }
 
   let metaDate: string | null = null;
   if (headerIdx > 0 && matrix[0]?.[0]) {
-    metaDate = normalizeDate(matrix[0][0]);
+    const maybeDate = str(matrix[0][0]);
+    if (/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(maybeDate)) {
+      metaDate = normalizeDate(maybeDate);
+    }
   }
 
   const rawHeaders = (matrix[headerIdx] || []).map((h) => str(h));
+  const normHeaderArr = rawHeaders.map((h) => normKey(h));
   const headers = rawHeaders.filter(Boolean);
+  const normHeaders = normHeaderArr.filter(Boolean);
   const rows: Record<string, unknown>[] = [];
+  const normRows: Record<string, unknown>[] = [];
 
   for (let r = headerIdx + 1; r < matrix.length; r++) {
     const line = matrix[r] || [];
     const obj: Record<string, unknown> = {};
+    const nObj: Record<string, unknown> = {};
     let hasValue = false;
     for (let c = 0; c < rawHeaders.length; c++) {
       if (!rawHeaders[c]) continue;
-      obj[rawHeaders[c]] = line[c] ?? "";
-      if (str(line[c]) !== "") hasValue = true;
+      const val = line[c] ?? "";
+      obj[rawHeaders[c]] = val;
+      if (normHeaderArr[c] && nObj[normHeaderArr[c]] === undefined) {
+        nObj[normHeaderArr[c]] = val;
+      }
+      if (str(val) !== "") hasValue = true;
     }
-    if (hasValue) rows.push(obj);
+    if (hasValue) {
+      rows.push(obj);
+      normRows.push(nObj);
+    }
   }
 
-  return { headers, rows, metaDate };
+  return {
+    sheetName,
+    headers,
+    normHeaders,
+    rows,
+    normRows,
+    metaDate,
+    keywordScore: bestScore,
+  };
+}
+
+function scanAllSheets(wb: XLSX.WorkBook): SmartSheetData[] {
+  return wb.SheetNames.map((name) => sheetToRowsSmart(wb.Sheets[name], name));
+}
+
+/**
+ * Auto-detects the upload type strictly from the workbook's actual columns/sheets
+ * (so random filenames like "4033fcfc...xlsx" or "s0u8sa052x9.csv" work accurately!).
+ */
+export function detectUploadTypeFromWorkbook(
+  buffer: ArrayBuffer,
+  fileName: string,
+  fallbackType: UploadType
+): UploadType {
+  const wb = XLSX.read(buffer, { type: "array" });
+  const sheets = scanAllSheets(wb);
+  const allNormHeaders = new Set(sheets.flatMap((s) => s.normHeaders));
+
+  const hasAny = (keys: string[]) =>
+    keys.some((k) => {
+      const nk = normKey(k);
+      for (const h of allNormHeaders) {
+        if (h === nk || h.includes(nk)) return true;
+      }
+      return false;
+    });
+
+  if (
+    hasAny([
+      "bank settlement value",
+      "settlement value",
+      "neft id",
+      "final invoice amount",
+      "event type",
+      "commission fee",
+      "fixed fee",
+      "total tcs deducted",
+    ])
+  ) {
+    return "payments";
+  }
+
+  if (
+    hasAny(["banner spend", "ad spend", "campaign name", "direct units sold", "views"])
+  ) {
+    return "ads";
+  }
+
+  if (hasAny(["product cost", "packaging cost", "is cost with gst"])) {
+    return "cost_sheet";
+  }
+
+  if (hasAny(["order item id", "order id"]) && hasAny(["order item status", "order date"])) {
+    return "orders";
+  }
+
+  const lower = fileName.toLowerCase();
+  if (lower.includes("pca") || lower.includes("pal") || lower.includes("ads"))
+    return "ads";
+  if (lower.includes("payment") || lower.includes("sales") || lower.includes("settle"))
+    return "payments";
+  if (lower.includes("order")) return "orders";
+  if (lower.includes("cost")) return "cost_sheet";
+  return fallbackType;
 }
 
 export function parseWorkbookForUpload(
@@ -182,138 +379,223 @@ export function parseWorkbookForUpload(
   fileName: string
 ) {
   const wb = XLSX.read(buffer, { type: "array" });
+  const allSheets = scanAllSheets(wb);
 
   if (uploadType === "orders") {
-    const sheetName =
-      wb.SheetNames.find((n) => n.toLowerCase() === "orders") ??
-      wb.SheetNames[0];
-    const { headers, rows } = sheetToRowsSmart(wb.Sheets[sheetName]);
-    const orders: NormalizedOrder[] = rows
-      .filter((r) => cleanOrderItemId(r["order_item_id"] ?? r["Order Item ID"]) !== "")
+    const best =
+      allSheets.find((s) =>
+        s.normHeaders.some((h) => h.includes("order item id"))
+      ) ??
+      allSheets.find((s) => s.rows.length > 0) ??
+      allSheets[0];
+
+    const orders: NormalizedOrder[] = (best?.normRows ?? [])
+      .filter((r) => cleanOrderItemId(pick(r, ["order item id"])) !== "")
       .map((r) => ({
-        orderId: str(r["order_id"] ?? r["Order ID"]),
-        orderItemId: cleanOrderItemId(r["order_item_id"] ?? r["Order Item ID"]),
-        sku: cleanSku(r["sku"] ?? r["SKU"]),
-        orderDate: normalizeDate(r["order_date"] ?? r["Order Date"]),
-        status: str(r["order_item_status"] ?? r["Order Item Status"] ?? "DELIVERED").toUpperCase(),
-        quantity: Math.max(1, num(r["quantity"] ?? r["Quantity"] ?? 1)),
-        grossSales: num(r["gross_sales"] ?? 0),
+        orderId: str(pick(r, ["order id"])),
+        orderItemId: cleanOrderItemId(pick(r, ["order item id"])),
+        sku: cleanSku(pick(r, ["sku", "seller sku", "sku id"])),
+        orderDate: normalizeDate(pick(r, ["order date", "dispatch date"])),
+        status: str(
+          pick(r, ["order item status", "order status", "status"]) ?? "DELIVERED"
+        ).toUpperCase(),
+        quantity: Math.max(1, num(pick(r, ["quantity", "item quantity"]) ?? 1)),
+        grossSales: num(pick(r, ["gross sales", "selling price", "invoice amount"]) ?? 0),
         returnSales: 0,
         offerAmount: 0,
         sellerOfferShare: 0,
-        fulfilmentSource: str(r["fulfilment_source"] ?? r["fulfilment_type"]) || null,
-        state: null,
-        pincode: null,
+        fulfilmentSource:
+          str(pick(r, ["fulfilment source", "fulfilment type", "fulfillment type"])) ||
+          null,
+        state: str(pick(r, ["state", "delivery state"])) || null,
+        pincode: str(pick(r, ["pincode", "delivery pincode"])) || null,
       }));
 
-    return { sheetName, headers, rowCount: orders.length, orders };
+    return {
+      sheetName: best?.sheetName ?? wb.SheetNames[0],
+      headers: best?.headers ?? [],
+      rowCount: orders.length,
+      orders,
+    };
   }
 
   if (uploadType === "payments") {
-    const salesSheetName =
-      wb.SheetNames.find((n) => n.toLowerCase().includes("sales")) ??
-      wb.SheetNames[0];
-    const cashbackSheetName = wb.SheetNames.find((n) =>
-      n.toLowerCase().includes("cash back")
+    // Pick ALL data sheets that have order item id (handles Sales Report + Cash Back Report AND Summary + Orders!)
+    const dataSheets = allSheets.filter(
+      (s) =>
+        s.rows.length > 0 &&
+        s.normHeaders.some(
+          (h) => h === "order item id" || h.includes("order item id")
+        )
     );
 
-    const { headers, rows } = sheetToRowsSmart(wb.Sheets[salesSheetName]);
+    const fallbackSheet =
+      dataSheets[0] ??
+      allSheets.find((s) => s.rows.length > 0) ??
+      allSheets[0];
 
-    // Also build orders-enrichment + settlements from Sales Report
     const salesOrders: NormalizedOrder[] = [];
     const settlements: NormalizedSettlement[] = [];
 
-    for (const r of rows) {
-      const orderItemId = cleanOrderItemId(r["Order Item ID"] ?? r["order_item_id"]);
-      if (!orderItemId) continue;
+    for (const sheet of dataSheets) {
+      const isCashbackSheet = sheet.sheetName.toLowerCase().includes("cash back");
 
-      const eventType = str(r["Event Type"] ?? r["Event Sub Type"]).toLowerCase();
-      const isReturn =
-        eventType.includes("return") || eventType.includes("cancel");
-      const invoiceAmt = num(
-        r["Final Invoice Amount (Price after discount+Shipping Charges)"] ??
-          r["Final Invoice Amount"] ??
-          r["Price after discount (Price before discount-Total discount)"]
-      );
-      const tcs = num(r["Total TCS Deducted"]);
-      const tds = num(r["TDS Amount"]);
-      const shippingCharges = num(r["Shipping Charges"]);
-      const settleVal = num(
-        r["Bank Settlement Value"] ?? r["Settlement Value"] ?? invoiceAmt
-      );
+      if (isCashbackSheet) {
+        for (const r of sheet.normRows) {
+          const orderItemId = cleanOrderItemId(pick(r, ["order item id"]));
+          if (!orderItemId) continue;
+          settlements.push({
+            orderItemId,
+            orderId: str(pick(r, ["order id"])) || null,
+            settlementDate: normalizeDate(
+              pick(r, ["invoice date", "settlement date", "payment date"])
+            ),
+            settlementValue: num(pick(r, ["invoice amount", "settlement value"])),
+            marketplaceFee: 0,
+            commissionFee: 0,
+            fixedFee: 0,
+            collectionFee: 0,
+            shippingFee: 0,
+            reverseShippingFee: 0,
+            gstOnFees: 0,
+            tcs: num(pick(r, ["total tcs deducted", "tcs"])),
+            tds: num(pick(r, ["tds amount", "tds"])),
+            claimPayment: 0,
+            chargedWeightGrams: null,
+          });
+        }
+        continue;
+      }
 
-      salesOrders.push({
-        orderId: str(r["Order ID"] ?? r["order_id"]),
-        orderItemId,
-        sku: cleanSku(r["SKU"] ?? r["sku"]),
-        orderDate: normalizeDate(r["Order Date"] ?? r["order_date"]),
-        status: eventType.includes("cancel")
-          ? "CANCELLED"
-          : isReturn
-          ? "RETURNED"
-          : "DELIVERED",
-        quantity: Math.max(1, num(r["Item Quantity"] ?? 1)),
-        grossSales: isReturn ? 0 : Math.abs(invoiceAmt),
-        returnSales: isReturn ? Math.abs(invoiceAmt) : 0,
-        offerAmount: num(r["Total Discount"]),
-        sellerOfferShare: num(r["Seller Share"]),
-        fulfilmentSource:
-          str(r["Is Shopsy Order?"]).toLowerCase() === "yes"
-            ? "Shopsy"
-            : str(r["Fulfilment Type"]) || "Flipkart",
-        state: str(r["Customer's Delivery State"]) || null,
-        pincode: str(r["Customer's Delivery Pincode"]) || null,
-      });
-
-      settlements.push({
-        orderItemId,
-        orderId: str(r["Order ID"]) || null,
-        settlementDate: normalizeDate(
-          r["Buyer Invoice Date"] ?? r["Order Date"]
-        ),
-        settlementValue: isReturn ? -Math.abs(settleVal) : settleVal,
-        marketplaceFee: num(r["Marketplace Fee"] ?? 0),
-        commissionFee: num(r["Commission Fee"] ?? 0),
-        fixedFee: num(r["Fixed Fee"] ?? 0),
-        collectionFee: num(r["Collection Fee"] ?? 0),
-        shippingFee: shippingCharges,
-        reverseShippingFee: num(r["Reverse Shipping Fee"] ?? 0),
-        gstOnFees: num(r["GST on MP Fees"] ?? 0),
-        tcs,
-        tds,
-        claimPayment: num(r["SPF Claim"] ?? r["Claim Payment"] ?? 0),
-        chargedWeightGrams: r["Charged Weight"] ? num(r["Charged Weight"]) : null,
-      });
-    }
-
-    if (cashbackSheetName) {
-      const cb = sheetToRowsSmart(wb.Sheets[cashbackSheetName]);
-      for (const r of cb.rows) {
-        const orderItemId = cleanOrderItemId(r["Order Item ID"]);
+      for (const r of sheet.normRows) {
+        const orderItemId = cleanOrderItemId(pick(r, ["order item id"]));
         if (!orderItemId) continue;
+
+        const eventType = str(
+          pick(r, ["event type", "event sub type", "return type", "order status", "item return status"])
+        ).toLowerCase();
+        const settleRaw = pick(r, [
+          "bank settlement value",
+          "settlement value",
+          "total settlement",
+          "neft amount",
+        ]);
+        const invoiceAmt = num(
+          pick(r, [
+            "final invoice amount",
+            "sale amount",
+            "price after discount",
+            "order item value",
+          ])
+        );
+        const hasBankSettle = settleRaw !== undefined && str(settleRaw) !== "";
+        const rawSettleNum = hasBankSettle ? num(settleRaw) : invoiceAmt;
+
+        const isReturn =
+          eventType.includes("return") ||
+          eventType.includes("cancel") ||
+          eventType.includes("rto") ||
+          (hasBankSettle && rawSettleNum < 0);
+
+        const tcs = num(pick(r, ["total tcs deducted", "tcs", "tcs amount"]));
+        const tds = num(pick(r, ["tds amount", "tds"]));
+        const commissionFee = Math.abs(num(pick(r, ["commission fee", "commission"])));
+        const fixedFee = Math.abs(num(pick(r, ["fixed fee"])));
+        const collectionFee = Math.abs(num(pick(r, ["collection fee"])));
+        const shippingCharges = Math.abs(
+          num(pick(r, ["shipping charges", "shipping fee", "forward shipping fee"]))
+        );
+        const reverseShippingFee = Math.abs(
+          num(pick(r, ["reverse shipping fee"]))
+        );
+        const explicitMpFee = Math.abs(
+          num(pick(r, ["marketplace fee", "total marketplace fee"]))
+        );
+        const computedMpFee =
+          explicitMpFee ||
+          commissionFee + fixedFee + collectionFee + shippingCharges + reverseShippingFee;
+
+        const skuVal = cleanSku(pick(r, ["sku", "seller sku", "sku id"]));
+        const orderIdVal = str(pick(r, ["order id"]));
+        const orderDateRaw = pick(r, ["order date", "dispatch date"]);
+        const settleDateRaw = pick(r, [
+          "neft date",
+          "payment date",
+          "settlement date",
+          "buyer invoice date",
+          "order date",
+        ]);
+
+        if (skuVal || orderIdVal) {
+          salesOrders.push({
+            orderId: orderIdVal,
+            orderItemId,
+            sku: skuVal,
+            orderDate: normalizeDate(orderDateRaw ?? settleDateRaw),
+            status: eventType.includes("cancel")
+              ? "CANCELLED"
+              : eventType.includes("rto")
+              ? "RTO"
+              : isReturn
+              ? "RETURNED"
+              : "DELIVERED",
+            quantity: Math.max(1, num(pick(r, ["item quantity", "quantity"]) ?? 1)),
+            grossSales: isReturn ? 0 : Math.abs(invoiceAmt || Math.max(0, rawSettleNum)),
+            returnSales: isReturn ? Math.abs(invoiceAmt || rawSettleNum) : 0,
+            offerAmount: num(pick(r, ["total discount", "total offer amount"])),
+            sellerOfferShare: num(pick(r, ["seller share", "my share"])),
+            fulfilmentSource:
+              str(pick(r, ["is shopsy order"])).toLowerCase() === "yes"
+                ? "Shopsy"
+                : str(pick(r, ["fulfilment type", "fulfillment type"])) || "Flipkart",
+            state: str(pick(r, ["customer s delivery state", "delivery state"])) || null,
+            pincode: str(pick(r, ["customer s delivery pincode", "delivery pincode"])) || null,
+          });
+        }
+
+        const chargedWeightRaw = pick(r, [
+          "charged weight",
+          "dead weight",
+          "order weight",
+        ]);
+
         settlements.push({
           orderItemId,
-          orderId: str(r["Order ID"]) || null,
-          settlementDate: normalizeDate(r["Invoice Date"]),
-          settlementValue: num(r["Invoice Amount"]),
-          marketplaceFee: 0,
-          commissionFee: 0,
-          fixedFee: 0,
-          collectionFee: 0,
-          shippingFee: 0,
-          reverseShippingFee: 0,
-          gstOnFees: 0,
-          tcs: num(r["Total TCS Deducted"]),
-          tds: num(r["TDS Amount"]),
-          claimPayment: 0,
-          chargedWeightGrams: null,
+          orderId: orderIdVal || null,
+          settlementDate: normalizeDate(settleDateRaw),
+          settlementValue: hasBankSettle
+            ? rawSettleNum
+            : isReturn
+            ? -Math.abs(rawSettleNum)
+            : rawSettleNum,
+          marketplaceFee: computedMpFee,
+          commissionFee,
+          fixedFee,
+          collectionFee,
+          shippingFee: shippingCharges,
+          reverseShippingFee,
+          gstOnFees: Math.abs(
+            num(pick(r, ["gst on mp fees", "taxes", "gst on marketplace fees"]))
+          ),
+          tcs,
+          tds,
+          claimPayment: Math.abs(
+            num(pick(r, ["spf claim", "claim payment", "protection fund"]))
+          ),
+          chargedWeightGrams:
+            chargedWeightRaw !== undefined && str(chargedWeightRaw) !== ""
+              ? num(chargedWeightRaw)
+              : null,
         });
       }
     }
 
     return {
-      sheetName: salesSheetName,
-      headers,
+      sheetName:
+        dataSheets.map((s) => s.sheetName).join(" + ") ||
+        fallbackSheet?.sheetName ||
+        wb.SheetNames[0],
+      headers: fallbackSheet?.headers ?? [],
       rowCount: settlements.length,
       salesOrders,
       settlements,
@@ -321,87 +603,104 @@ export function parseWorkbookForUpload(
   }
 
   if (uploadType === "ads") {
-    const sheetName = wb.SheetNames[0];
-    const { headers, rows, metaDate } = sheetToRowsSmart(wb.Sheets[sheetName]);
+    const best =
+      allSheets.find((s) =>
+        s.normHeaders.some(
+          (h) =>
+            h.includes("banner spend") ||
+            h.includes("ad spend") ||
+            h.includes("campaign")
+        )
+      ) ??
+      allSheets.find((s) => s.rows.length > 0) ??
+      allSheets[0];
+
     const isPCA =
-      headers.includes("banner_spend") ||
-      fileName.toLowerCase().includes("pca");
+      (best?.normHeaders ?? []).some(
+        (h) => h.includes("banner spend") || h.includes("banner id")
+      ) || fileName.toLowerCase().includes("pca");
 
-    const ads: NormalizedAd[] = rows.map((r) => {
-      if (isPCA) {
-        const spend = num(r["banner_spend"]);
-        const directRev = num(r["DIRECT REVENUE"]);
-        const indirectRev = num(r["INDIRECT REVENUE"]);
-        return {
-          reportType: "PCA",
-          campaignName: str(r["campaign_name"]) || null,
-          sku: null, // PCA is banner/campaign level -> pro-rated by Net Sales
-          reportDate: metaDate,
-          views: num(r["views"]),
-          clicks: num(r["clicks"]),
-          unitsSold: num(r["DIRECT UNITS"]) + num(r["INDIRECT UNITS"]),
-          adSpend: spend,
-          adRevenue: directRev + indirectRev,
-          adGstCredit: spend * 0.18,
-        };
-      } else {
-        // PAL / PLA format
-        const spend = num(r["Ad Spend"]);
-        return {
-          reportType: "PLA",
-          campaignName: str(r["Campaign Name"]) || null,
-          sku: str(r["Sku Id"] ?? r["SKU"]) || null,
-          reportDate: metaDate,
-          views: num(r["Views"]),
-          clicks: num(r["Clicks"]),
-          unitsSold:
-            num(r["Direct Units Sold"]) + num(r["Indirect Units Sold"]),
-          adSpend: spend,
-          adRevenue: num(r["Total Revenue (Rs.)"]),
-          adGstCredit: spend * 0.18,
-        };
-      }
-    });
+    const ads: NormalizedAd[] = (best?.normRows ?? [])
+      .map((r) => {
+        if (isPCA) {
+          const spend = num(pick(r, ["banner spend", "ad spend", "spend"]));
+          const directRev = num(pick(r, ["direct revenue"]));
+          const indirectRev = num(pick(r, ["indirect revenue"]));
+          return {
+            reportType: "PCA" as const,
+            campaignName: str(pick(r, ["campaign name"])) || null,
+            sku: null,
+            reportDate: best?.metaDate ?? null,
+            views: num(pick(r, ["views"])),
+            clicks: num(pick(r, ["clicks"])),
+            unitsSold:
+              num(pick(r, ["direct units"])) + num(pick(r, ["indirect units"])),
+            adSpend: spend,
+            adRevenue: directRev + indirectRev,
+            adGstCredit: spend * 0.18,
+          };
+        } else {
+          const spend = num(pick(r, ["ad spend", "spend"]));
+          return {
+            reportType: "PAL" as const,
+            campaignName: str(pick(r, ["campaign name"])) || null,
+            sku: cleanSku(pick(r, ["sku id", "sku", "seller sku"])) || null,
+            reportDate: best?.metaDate ?? null,
+            views: num(pick(r, ["views"])),
+            clicks: num(pick(r, ["clicks"])),
+            unitsSold:
+              num(pick(r, ["direct units sold"])) +
+              num(pick(r, ["indirect units sold"])),
+            adSpend: spend,
+            adRevenue: num(pick(r, ["total revenue", "revenue"])),
+            adGstCredit: spend * 0.18,
+          };
+        }
+      })
+      .filter((a) => a.adSpend > 0 || a.views > 0 || a.clicks > 0 || a.campaignName !== null);
 
-    return { sheetName, headers, rowCount: ads.length, ads };
+    return {
+      sheetName: best?.sheetName ?? wb.SheetNames[0],
+      headers: best?.headers ?? [],
+      rowCount: ads.length,
+      ads,
+    };
   }
 
   // cost_sheet
-  const sheetName = wb.SheetNames[0];
-  const { headers, rows } = sheetToRowsSmart(wb.Sheets[sheetName]);
-  const costs: NormalizedCost[] = rows
-    .filter((r) => cleanSku(r["SKU"] ?? r["sku"] ?? r["Sku Id"]) !== "")
+  const best =
+    allSheets.find((s) =>
+      s.normHeaders.some((h) => h === "sku" || h.includes("product cost"))
+    ) ??
+    allSheets.find((s) => s.rows.length > 0) ??
+    allSheets[0];
+
+  const costs: NormalizedCost[] = (best?.normRows ?? [])
+    .filter((r) => cleanSku(pick(r, ["sku", "sku id"])) !== "")
     .map((r) => ({
-      sku: cleanSku(r["SKU"] ?? r["sku"] ?? r["Sku Id"]),
-      productName: str(r["Product Name"] ?? r["product_name"]) || null,
-      productCost: num(r["Product Cost"] ?? r["product_cost"] ?? r["COGS"]),
-      packagingCost: num(r["Packaging Cost"] ?? r["packaging_cost"] ?? 0),
-      sellingGstPct: num(
-        r["Selling GST %"] ?? r["selling_gst"] ?? r["selling_gst_pct"] ?? 0
-      ),
-      purchaseGstPct: num(
-        r["GST %"] ?? r["Purchase GST %"] ?? r["gst_percent"] ?? 0
-      ),
-      packagingGstPct: num(
-        r["Packaging GST %"] ?? r["packaging_gst_percent"] ?? 0
-      ),
+      sku: cleanSku(pick(r, ["sku", "sku id"])),
+      productName: str(pick(r, ["product name"])) || null,
+      productCost: num(pick(r, ["product cost", "cogs"])),
+      packagingCost: num(pick(r, ["packaging cost"]) ?? 0),
+      sellingGstPct: num(pick(r, ["selling gst", "selling gst pct"]) ?? 0),
+      purchaseGstPct: num(pick(r, ["gst", "purchase gst", "gst percent"]) ?? 0),
+      packagingGstPct: num(pick(r, ["packaging gst", "packaging gst percent"]) ?? 0),
       isCostWithGst:
-        str(
-          r["Is Cost with GST?"] ??
-            r["is_product_cost_with_gst"] ??
-            r["is_cost_with_gst"]
-        ).toLowerCase() === "yes" ||
-        str(r["is_product_cost_with_gst"]).toLowerCase() === "true",
-      returnLossPct: num(
-        r["Return Loss %"] ?? r["return_loss_percent"] ?? 0
-      ),
-      rtoPackagingLoss: num(
-        r["RTO Packaging Loss"] ?? r["rto_packaging_loss"] ?? 0
-      ),
-      actualWeightGrams: r["Actual Weight (g)"]
-        ? num(r["Actual Weight (g)"])
-        : null,
+        ["yes", "true", "1"].includes(
+          str(pick(r, ["is cost with gst", "is product cost with gst"])).toLowerCase()
+        ),
+      returnLossPct: num(pick(r, ["return loss", "return loss percent"]) ?? 0),
+      rtoPackagingLoss: num(pick(r, ["rto packaging loss"]) ?? 0),
+      actualWeightGrams:
+        pick(r, ["actual weight"]) !== undefined
+          ? num(pick(r, ["actual weight"]))
+          : null,
     }));
 
-  return { sheetName, headers, rowCount: costs.length, costs };
+  return {
+    sheetName: best?.sheetName ?? wb.SheetNames[0],
+    headers: best?.headers ?? [],
+    rowCount: costs.length,
+    costs,
+  };
 }

@@ -18,6 +18,7 @@ import { useAccount } from "@/components/AccountContext";
 import { cn } from "@/lib/utils";
 import {
   parseWorkbookForUpload,
+  detectUploadTypeFromWorkbook,
   type UploadType,
 } from "@/lib/flipkart-parser";
 
@@ -75,7 +76,7 @@ interface BatchItem {
   uploadedAt: string;
 }
 
-const CHUNK_SIZE = 250;
+const CHUNK_SIZE = 800;
 
 export default function UploadsPage() {
   const { selectedAccountId, selectedAccount } = useAccount();
@@ -135,11 +136,16 @@ export default function UploadsPage() {
     const newJobs: ParsedFileJob[] = [];
 
     for (const file of Array.from(files)) {
-      const autoType = detectUploadType(file.name);
-      setSelectedType(autoType);
       const buffer = await file.arrayBuffer();
+      const autoType = detectUploadTypeFromWorkbook(
+        buffer,
+        file.name,
+        detectUploadType(file.name)
+      );
+      setSelectedType(autoType);
       const parsed = parseWorkbookForUpload(buffer, autoType, file.name);
       const isDuplicate = batches.some((b) => b.fileName === file.name);
+      const isZeroRows = parsed.rowCount === 0;
       newJobs.push({
         id: crypto.randomUUID(),
         uploadType: autoType,
@@ -148,9 +154,15 @@ export default function UploadsPage() {
         rowCount: parsed.rowCount,
         headers: parsed.headers,
         parsed,
-        status: "ready",
+        status: isZeroRows ? "error" : "ready",
         progress: 0,
-        errorMsg: isDuplicate ? "Duplicate file name detected in history" : undefined,
+        errorMsg: isZeroRows
+          ? `0 data rows found in "${parsed.sheetName}". Headers: ${
+              parsed.headers.slice(0, 6).join(", ") || "none"
+            }`
+          : isDuplicate
+            ? "Duplicate file name detected in history"
+            : undefined,
       });
     }
 
@@ -158,7 +170,7 @@ export default function UploadsPage() {
   };
 
   const importJobToTurso = async (job: ParsedFileJob) => {
-    if (!selectedAccountId) return;
+    if (!selectedAccountId || job.rowCount === 0) return;
     const batchId = crypto.randomUUID();
 
     setJobs((prev) =>
