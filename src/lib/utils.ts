@@ -12,5 +12,5 @@ export function formatINR(value: number, decimals = 2): string {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
-  return `${isNegative ? "-" : ""}₹${formatted}`;
+  return `${isNegative ? "-" : ""}\u20B9${formatted}`;
 }
