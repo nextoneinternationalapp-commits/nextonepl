@@ -213,7 +213,15 @@ export default function UploadsPage() {
   };
 
   const importJobToTurso = async (job: ParsedFileJob) => {
-    if (!selectedAccountId || job.rowCount === 0) return;
+    if (
+      !selectedAccountId ||
+      job.rowCount === 0 ||
+      job.status === "done" ||
+      job.status === "importing" ||
+      job.status === "duplicate"
+    ) {
+      return;
+    }
     const batchId = crypto.randomUUID();
     // Optimistic: show batch in history immediately while importing
     const optimisticBatch: BatchItem = {
