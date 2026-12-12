@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { eq, desc } from "drizzle-orm";
 import { getDb } from "@/db";
-import { uploadBatches } from "@/db/schema";
+import { uploadBatches, orders, settlements, adsReports } from "@/db/schema";
 
 export async function GET(req: Request) {
   try {
@@ -38,9 +38,12 @@ export async function DELETE(req: Request) {
 
     const db = getDb();
     if (reset && accountId) {
-      await db
-        .delete(uploadBatches)
-        .where(eq(uploadBatches.accountId, accountId));
+      await Promise.all([
+        db.delete(orders).where(eq(orders.accountId, accountId)),
+        db.delete(settlements).where(eq(settlements.accountId, accountId)),
+        db.delete(adsReports).where(eq(adsReports.accountId, accountId)),
+        db.delete(uploadBatches).where(eq(uploadBatches.accountId, accountId)),
+      ]);
       return NextResponse.json({ ok: true, reset: true });
     }
 
