@@ -1,6 +1,6 @@
-"use client";
+﻿"use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   FileSpreadsheet,
@@ -19,8 +19,14 @@ import { cn } from "@/lib/utils";
 import {
   parseWorkbookForUpload,
   detectUploadTypeFromWorkbook,
+  inferReportMeta,
   type UploadType,
 } from "@/lib/flipkart-parser";
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 const UPLOAD_TYPES: {
   id: UploadType;
@@ -62,9 +68,12 @@ interface ParsedFileJob {
   rowCount: number;
   headers: string[];
   parsed: ReturnType<typeof parseWorkbookForUpload>;
-  status: "ready" | "importing" | "done" | "error";
+  status: "ready" | "importing" | "done" | "error" | "duplicate";
   progress: number;
   errorMsg?: string;
+  fileHash: string;
+  meta: Record<string, unknown>;
+  importStats?: { inserted: number; updated: number; skippedDuplicate: number; conflicts: number; warnings: string[] };
 }
 
 interface BatchItem {
@@ -74,9 +83,32 @@ interface BatchItem {
   rowCount: number;
   status: string;
   uploadedAt: string;
+  metaJson?: string | null;
 }
 
-const CHUNK_SIZE = 800;
+const CHUNK_SIZE = 400;
+
+async function postChunkWithRetry(payload: Record<string, unknown>, retries = 2) {
+  let lastErr = "Chunk upload failed";
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch("/api/uploads/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) return res;
+      const errData = await res.json().catch(() => ({}));
+      lastErr = errData.error || `HTTP ${res.status}`;
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : "Network error";
+    }
+    if (attempt < retries) {
+      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+    }
+  }
+  throw new Error(lastErr);
+}
 
 export default function UploadsPage() {
   const { selectedAccountId, selectedAccount } = useAccount();
@@ -84,6 +116,7 @@ export default function UploadsPage() {
   const [jobs, setJobs] = useState<ParsedFileJob[]>([]);
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [refreshingReports, setRefreshingReports] = useState(false);
 
   const loadBatches = useCallback(async () => {
     if (!selectedAccountId) return;
@@ -137,6 +170,7 @@ export default function UploadsPage() {
 
     for (const file of Array.from(files)) {
       const buffer = await file.arrayBuffer();
+      const fileHash = await sha256Hex(buffer);
       const autoType = detectUploadTypeFromWorkbook(
         buffer,
         file.name,
@@ -144,8 +178,17 @@ export default function UploadsPage() {
       );
       setSelectedType(autoType);
       const parsed = parseWorkbookForUpload(buffer, autoType, file.name);
-      const isDuplicate = batches.some((b) => b.fileName === file.name);
+      const isDuplicateName = batches.some((b) => b.fileName === file.name);
       const isZeroRows = parsed.rowCount === 0;
+      const inferred = inferReportMeta(parsed as any);
+      const meta: Record<string, unknown> = {
+        detectedType: autoType,
+        sheetName: parsed.sheetName,
+        headerRowIndex: (parsed as any).headerRowIndex,
+        rowCount: parsed.rowCount,
+        headerCount: parsed.headers.length,
+        ...inferred,
+      };
       newJobs.push({
         id: crypto.randomUUID(),
         uploadType: autoType,
@@ -154,14 +197,14 @@ export default function UploadsPage() {
         rowCount: parsed.rowCount,
         headers: parsed.headers,
         parsed,
+        fileHash,
+        meta,
         status: isZeroRows ? "error" : "ready",
         progress: 0,
         errorMsg: isZeroRows
-          ? `0 data rows found in "${parsed.sheetName}". Headers: ${
-              parsed.headers.slice(0, 6).join(", ") || "none"
-            }`
-          : isDuplicate
-            ? "Duplicate file name detected in history"
+          ? `0 data rows found in "${parsed.sheetName}". Check report format/headers.`
+          : isDuplicateName
+            ? "Same file name seen before (content hash will be checked on import)."
             : undefined,
       });
     }
@@ -172,10 +215,21 @@ export default function UploadsPage() {
   const importJobToTurso = async (job: ParsedFileJob) => {
     if (!selectedAccountId || job.rowCount === 0) return;
     const batchId = crypto.randomUUID();
+    // Optimistic: show batch in history immediately while importing
+    const optimisticBatch: BatchItem = {
+      id: batchId,
+      fileName: job.fileName,
+      uploadType: job.uploadType,
+      rowCount: job.rowCount,
+      status: "importing",
+      uploadedAt: new Date().toISOString(),
+      metaJson: JSON.stringify({ fileMeta: job.meta }),
+    };
+    setBatches((prev) => [optimisticBatch, ...prev.filter((b)=>b.id!==batchId)]);
 
     setJobs((prev) =>
       prev.map((j) =>
-        j.id === job.id ? { ...j, status: "importing", progress: 5 } : j
+        j.id === job.id ? { ...j, status: "importing", progress: 2, errorMsg: undefined } : j
       )
     );
 
@@ -197,14 +251,24 @@ export default function UploadsPage() {
               batchId,
               totalRows: p.orders.length,
               isFirstChunk: i === 0,
+              fileHash: job.fileHash,
+              meta: job.meta,
               orders: chunk,
             }),
           });
-          if (!res.ok) throw new Error("Chunk upload failed");
+          const payload = await res.json().catch(()=> ({}));
+          if (!res.ok) throw new Error(payload.error || "Chunk upload failed");
+          if (payload.duplicate) {
+            setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
+          setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
+          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+            await loadBatches();
+            return;
+          }
           setJobs((prev) =>
             prev.map((j) =>
               j.id === job.id
-                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100) }
+                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100), importStats: payload.stats || j.importStats }
                 : j
             )
           );
@@ -226,6 +290,8 @@ export default function UploadsPage() {
               batchId,
               totalRows: settlements.length,
               isFirstChunk: i === 0,
+              fileHash: job.fileHash,
+              meta: job.meta,
               salesOrders: salesOrders.slice(
                 i * CHUNK_SIZE,
                 (i + 1) * CHUNK_SIZE
@@ -236,11 +302,18 @@ export default function UploadsPage() {
               ),
             }),
           });
-          if (!res.ok) throw new Error("Chunk upload failed");
+          const payload = await res.json().catch(()=> ({}));
+          if (!res.ok) throw new Error(payload.error || "Chunk upload failed");
+          if (payload.duplicate) {
+            setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
+          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+            await loadBatches();
+            return;
+          }
           setJobs((prev) =>
             prev.map((j) =>
               j.id === job.id
-                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100) }
+                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100), importStats: payload.stats || j.importStats }
                 : j
             )
           );
@@ -259,14 +332,23 @@ export default function UploadsPage() {
               batchId,
               totalRows: p.ads.length,
               isFirstChunk: i === 0,
+              fileHash: job.fileHash,
+              meta: job.meta,
               ads: chunk,
             }),
           });
-          if (!res.ok) throw new Error("Chunk upload failed");
+          const payload = await res.json().catch(()=> ({}));
+          if (!res.ok) throw new Error(payload.error || "Chunk upload failed");
+          if (payload.duplicate) {
+            setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
+          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+            await loadBatches();
+            return;
+          }
           setJobs((prev) =>
             prev.map((j) =>
               j.id === job.id
-                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100) }
+                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100), importStats: payload.stats || j.importStats }
                 : j
             )
           );
@@ -282,19 +364,33 @@ export default function UploadsPage() {
             batchId,
             totalRows: p.costs.length,
             isFirstChunk: true,
+            fileHash: job.fileHash,
+            meta: job.meta,
             costs: p.costs,
           }),
         });
-        if (!res.ok) throw new Error("Cost sheet import failed");
+        const payload = await res.json().catch(()=> ({}));
+        if (!res.ok) throw new Error(payload.error || "Cost sheet import failed");
+        if (payload.duplicate) {
+          setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
+          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+          await loadBatches();
+          return;
+        }
+        setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, progress: 100, importStats: payload.stats || j.importStats } : j));
       }
 
+      setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "imported", rowCount: job.rowCount } : b));
       setJobs((prev) =>
         prev.map((j) =>
           j.id === job.id ? { ...j, status: "done", progress: 100 } : j
         )
       );
+      setRefreshingReports(true);
       await loadBatches();
+      setTimeout(()=> setRefreshingReports(false), 1200);
     } catch (err) {
+      setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "failed" } : b));
       setJobs((prev) =>
         prev.map((j) =>
           j.id === job.id
@@ -307,23 +403,102 @@ export default function UploadsPage() {
             : j
         )
       );
+      await loadBatches().catch(()=>{});
     }
   };
 
+  const importSummary = useMemo(() => {
+    const total = jobs.length;
+    const done = jobs.filter(j=>j.status==='done' || j.status==='duplicate').length;
+    const importing = jobs.filter(j=>j.status==='importing').length;
+    const failed = jobs.filter(j=>j.status==='error').length;
+    const ready = jobs.filter(j=>j.status==='ready').length;
+    const overallProgress = total === 0 ? 0 : Math.round(jobs.reduce((a,j)=>a + (j.status==='done'||j.status==='duplicate'?100:j.progress||0),0) / total);
+    return { total, done, importing, failed, ready, overallProgress };
+  }, [jobs]);
+
+  const importAllReady = async () => {
+    const readyJobs = jobs.filter(j=>j.status==='ready');
+    for (const j of readyJobs) {
+      // sequential to keep UI stable and avoid hammering DB
+      // eslint-disable-next-line no-await-in-loop
+      await importJobToTurso(j);
+    }
+  };
+
+  // Phase 3: smart overlap warnings based on uploaded batch metadata
+  const smartWarnings = useMemo(() => {
+    const warns: string[] = [];
+    const metas = batches.map((b) => {
+      let meta: any = null;
+      try { meta = b.metaJson ? JSON.parse(b.metaJson) : null; } catch {}
+      const fm = meta?.fileMeta || meta || {};
+      return { b, fm, months: (fm.months || []) as string[], granularity: String(fm.granularity||'') };
+    });
+    // ads overlap: same month covered by different granularities
+    const ads = metas.filter(m=>m.b.uploadType==='ads');
+    const byMonth = new Map<string, Set<string>>();
+    for (const a of ads) for (const mo of a.months) { const set = byMonth.get(mo) ?? new Set(); if(a.granularity) set.add(a.granularity); byMonth.set(mo,set); }
+    for (const [mo, set] of byMonth.entries()) {
+      if (set.size > 1) warns.push(`Ads overlap risk for ${mo}: multiple granularities uploaded (${Array.from(set).join(', ')}). Keep ONE granularity per period (prefer sku_date) to avoid double-count.`);
+    }
+    // duplicate period coverage warning (same type+same month uploaded multiple times - maybe legit chunks, but warn)
+    const typeMonthCount = new Map<string, number>();
+    for (const m of metas) for (const mo of m.months) { const k=`${m.b.uploadType}|${mo}`; typeMonthCount.set(k,(typeMonthCount.get(k)||0)+1); }
+    for (const [k,c] of typeMonthCount.entries()) { if(c>2){ const [t,mo]=k.split('|'); warns.push(`${t} has ${c} files covering ${mo}. Ensure they are different periods/chunks (not duplicate exports) - duplicates are auto-skipped by content hash.`); } }
+    // payments missing settlement rows
+    for (const m of metas.filter(x=>x.b.uploadType==='payments')) {
+      if ((m.fm.settlementRowCount ?? 0) === 0 && (m.fm.salesRowCount ?? 0) > 0) warns.push(`"${m.b.fileName}" has sales rows but no settlement rows - bank settlement/profit will be missing for it. Upload the detailed settlement report.`);
+      if ((m.fm.settlementRowCount ?? 0) > 0 && (m.fm.salesRowCount ?? 0) === 0) warns.push(`"${m.b.fileName}" has settlement rows but no sales rows - that's OK (settlement is money truth), but upload Orders/Sales report for order status/SKU mapping if missing.`);
+    }
+    // cost sheet freshness
+    const hasCost = metas.some(m=>m.b.uploadType==='cost_sheet');
+    const hasOrders = metas.some(m=>m.b.uploadType==='orders' || m.b.uploadType==='payments');
+    if (hasOrders && !hasCost) warns.push('No cost sheet uploaded. Net Profit will show as "missing cost" (not verified). Upload your SKU cost sheet.');
+    return warns.slice(0,8);
+  }, [batches]);
+
   return (
     <div className="w-full space-y-4">
-      <FadeIn>
-        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-          Upload Marketplace Reports
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Account:{" "}
-          <span className="font-bold text-violet-700">
-            {selectedAccount?.name ?? "Select Account"}
-          </span>{" "}
-          • Full-width workspace for rapid 4-file ingestion.
-        </p>
+      <FadeIn className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+            Upload Marketplace Reports
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Account: <span className="font-bold text-violet-700">{selectedAccount?.name ?? "Select Account"}</span> - Full-width workspace for rapid 4-file ingestion.
+          </p>
+        </div>
+        {importSummary.total > 0 && (
+          <div className="glass-panel rounded-2xl px-4 py-3 min-w-[290px] w-full xl:w-auto">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
+              <span>Upload progress</span>
+              <span>{importSummary.done}/{importSummary.total} files | {importSummary.overallProgress}%</span>
+            </div>
+            <div className="mt-2 h-2 rounded-full bg-slate-200/80 overflow-hidden">
+              <div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-500 transition-all duration-300" style={{ width: `${importSummary.overallProgress}%` }} />
+            </div>
+            <div className="mt-1.5 text-[10px] text-slate-500">
+              {importSummary.importing > 0 ? `Importing ${importSummary.importing} file(s) to Turso...` : importSummary.ready > 0 ? `${importSummary.ready} file(s) ready to import.` : importSummary.failed > 0 ? "Some files failed - check errors." : "All files processed."}
+              {refreshingReports ? " Generating/refreshing reports..." : ""}
+            </div>
+            {importSummary.ready > 0 && (
+              <button onClick={importAllReady} className="mt-2 w-full rounded-xl bg-violet-600 text-white text-xs font-bold py-2 hover:bg-violet-700 transition cursor-pointer">
+                Import all ready ({importSummary.ready})
+              </button>
+            )}
+          </div>
+        )}
       </FadeIn>
+
+      {smartWarnings.length > 0 && (
+        <div className="glass-panel rounded-2xl p-4 border-l-4 border-l-amber-500 bg-amber-50/50">
+          <div className="text-xs font-extrabold text-amber-900 mb-1.5">Smart import warnings (accuracy protection)</div>
+          <ul className="text-[11px] text-slate-700 list-disc pl-4 space-y-1">
+            {smartWarnings.map((w: string, i: number)=>(<li key={i}>{w}</li>))}
+          </ul>
+        </div>
+      )}
 
       {/* Full-Width 12-Col Bento Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
@@ -400,7 +575,7 @@ export default function UploadsPage() {
                 Drag &amp; drop files here, or click to browse
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                Supports multiple .xlsx, .xls, .csv files • Chunked Turso import
+                Supports multiple .xlsx, .xls, .csv files â€¢ Chunked Turso import
               </div>
               <input
                 type="file"
@@ -432,9 +607,13 @@ export default function UploadsPage() {
                         {job.fileName}
                       </div>
                       <div className="text-xs text-slate-500">
-                        {job.uploadType.toUpperCase()} • {job.sheetName} •{" "}
-                        {job.rowCount.toLocaleString("en-IN")} rows
+                        {job.uploadType.toUpperCase()} - {job.sheetName} - {job.rowCount.toLocaleString("en-IN")} rows
                       </div>
+                      {Array.isArray(job.meta?.months) && (job.meta.months as string[]).length > 0 && (
+                        <div className="text-[10px] text-violet-700 mt-0.5">
+                          Period: {(job.meta.months as string[]).slice(0,4).join(", ")}{(job.meta.months as string[]).length>4 ? (" +" + String((job.meta.months as string[]).length-4)) : ""} | {String(job.meta.granularity||"")}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -462,8 +641,25 @@ export default function UploadsPage() {
                   )}
 
                   {job.status === "error" && (
-                    <span className="text-xs font-bold text-rose-700 bg-rose-100 px-3 py-1.5 rounded-full shrink-0">
-                      {job.errorMsg || "Error"}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs font-bold text-rose-700 bg-rose-100 px-3 py-1.5 rounded-full max-w-[180px] truncate" title={job.errorMsg}>
+                        {job.errorMsg || "Error"}
+                      </span>
+                      {job.rowCount > 0 && (
+                        <button
+                          onClick={() => importJobToTurso(job)}
+                          className="rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {job.status === "duplicate" && (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-800 bg-amber-100 px-3 py-1.5 rounded-full shrink-0">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Duplicate skipped
                     </span>
                   )}
                 </div>
@@ -483,6 +679,24 @@ export default function UploadsPage() {
                     </span>
                   )}
                 </div>
+                {(job.importStats || job.errorMsg) && (job.status === "done" || job.status === "duplicate" || job.status === "error") && (
+                  <div className="text-[11px] text-slate-600 bg-white/60 border border-violet-100 rounded-lg px-2.5 py-2 space-y-1">
+                    {job.importStats && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                        <span><strong className="text-emerald-700">{job.importStats.inserted}</strong> inserted</span>
+                        <span><strong className="text-blue-700">{job.importStats.updated}</strong> updated</span>
+                        <span><strong className="text-amber-700">{job.importStats.skippedDuplicate}</strong> duplicates skipped</span>
+                        {job.importStats.conflicts > 0 && <span><strong className="text-rose-700">{job.importStats.conflicts}</strong> conflicts</span>}
+                      </div>
+                    )}
+                    {job.errorMsg && <div className="text-slate-500">{job.errorMsg}</div>}
+                    {job.importStats?.warnings?.length ? (
+                      <ul className="list-disc pl-4 text-amber-800 space-y-0.5">
+                        {job.importStats.warnings.slice(0,4).map((w,i)=>(<li key={i}>{w}</li>))}
+                      </ul>
+                    ) : null}
+                  </div>
+                )}
               </motion.div>
             ))}
           </AnimatePresence>
@@ -531,7 +745,7 @@ export default function UploadsPage() {
                           <span className="uppercase font-semibold text-violet-700">
                             {b.uploadType}
                           </span>{" "}
-                          • {b.rowCount.toLocaleString("en-IN")} rows
+                          â€¢ {b.rowCount.toLocaleString("en-IN")} rows
                         </div>
                       </div>
                       <button
