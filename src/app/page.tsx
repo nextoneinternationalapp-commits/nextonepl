@@ -76,6 +76,7 @@ export default function DashboardPage() {
     setAvailableMonths,
   } = useAccount();
   const [hasData, setHasData] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [costCoveragePct, setCostCoveragePct] = useState(0);
   const [missingCostSkus, setMissingCostSkus] = useState(0);
   const [totalSkus, setTotalSkus] = useState(0);
@@ -99,11 +100,13 @@ export default function DashboardPage() {
 
   const loadDashboard = useCallback(async () => {
     if (!selectedAccountId) return;
-    const res = await fetch(
-      `/api/pnl?accountId=${selectedAccountId}&adsMode=sku${dateQueryParams}`
-    );
-    if (!res.ok) return;
-    const data = await res.json();
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/pnl?accountId=${selectedAccountId}&adsMode=sku${dateQueryParams}`
+      );
+      if (!res.ok) return;
+      const data = await res.json();
     setHasData(Boolean(data.hasData));
     if (Array.isArray(data.availableMonths)) {
       setAvailableMonths(data.availableMonths);
@@ -128,6 +131,9 @@ export default function DashboardPage() {
       setTrendData([]);
       setCohortMaturity(null);
       setDataDiagnostics(null);
+    }
+    } finally {
+      setLoading(false);
     }
   }, [selectedAccountId, dateQueryParams, setAvailableMonths]);
 
@@ -268,6 +274,14 @@ export default function DashboardPage() {
           </Link>
         </div>
       </FadeIn>
+
+      {/* Optimistic Loading Pill */}
+      {loading && (
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600 animate-pulse">
+          <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
+          <span>Syncing live Turso P&amp;L &amp; Cost Sheet...</span>
+        </div>
+      )}
 
       {/* Smart Data Completeness & Upload Guidance Banner */}
       {hasData && (

@@ -60,6 +60,30 @@ interface SkuRow {
   ordersList?: OrderDetailItem[];
 }
 
+interface ReconciliationRow {
+  month: string;
+  orderGross: number;
+  orderReturn: number;
+  orderNet: number;
+  settledValue: number;
+  claimPayment: number;
+  marketplaceFees: number;
+  gstOnFees: number;
+  tcs: number;
+  tds: number;
+  bankNet: number;
+  feeComponentTotal: number;
+  activeOrderCount: number;
+  settledOrderCount: number;
+  status: "ok" | "pending_settlement" | "missing_fee_breakup" | "no_orders";
+  note: string;
+}
+interface ProfitStatus {
+  level: "verified" | "partial" | "pending";
+  label: string;
+  reasons: string[];
+}
+
 interface AdsSummary {
   pal: { views: number; clicks: number; units: number; spend: number; revenue: number };
   pca: { views: number; clicks: number; units: number; spend: number; revenue: number };
@@ -190,6 +214,7 @@ export default function PnlPage() {
   const [topCampaigns, setTopCampaigns] = useState<TopCampaignItem[]>([]);
   const [topAdSkus, setTopAdSkus] = useState<TopAdSkuItem[]>([]);
   const [hasData, setHasData] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [cohortMaturity, setCohortMaturity] = useState<{
     totalActiveOrders: number;
     settledOrders: number;
@@ -198,14 +223,18 @@ export default function PnlPage() {
     payoutByMonth: { month: string; count: number; amount: number }[];
   } | null>(null);
   const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
+  const [reconciliation, setReconciliation] = useState<ReconciliationRow[]>([]);
+  const [profitStatus, setProfitStatus] = useState<ProfitStatus | null>(null);
 
   const loadPnl = useCallback(async () => {
     if (!selectedAccountId) return;
-    const res = await fetch(
-      `/api/pnl?accountId=${selectedAccountId}&adsMode=${adsMode}&verifiedCostOnly=${hideUncosted}&platform=${platform}&includeTax=${includeTax}${dateQueryParams}`
-    );
-    if (!res.ok) return;
-    const data = await res.json();
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/pnl?accountId=${selectedAccountId}&adsMode=${adsMode}&verifiedCostOnly=${hideUncosted}&platform=${platform}&includeTax=${includeTax}${dateQueryParams}`
+      );
+      if (!res.ok) return;
+      const data = await res.json();
     setHasData(Boolean(data.hasData));
     if (Array.isArray(data.availableMonths)) {
       setAvailableMonths(data.availableMonths);
@@ -217,6 +246,8 @@ export default function PnlPage() {
       setTopAdSkus(data.topAdSkus ?? []);
       setCohortMaturity(data.cohortMaturity ?? null);
       setDataDiagnostics(data.dataDiagnostics ?? null);
+      setReconciliation(data.reconciliation ?? []);
+      setProfitStatus(data.profitStatus ?? null);
     } else {
       setRows([]);
       setAdsSummary({
@@ -227,6 +258,9 @@ export default function PnlPage() {
       setTopAdSkus([]);
       setCohortMaturity(null);
       setDataDiagnostics(null);
+    }
+    } finally {
+      setLoading(false);
     }
   }, [selectedAccountId, adsMode, hideUncosted, platform, includeTax, dateQueryParams, setAvailableMonths]);
 
@@ -575,9 +609,86 @@ export default function PnlPage() {
         </div>
       )}
 
+      {/* Optimistic Loading Pill */}
+      {loading && (
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600 animate-pulse">
+          <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
+          <span>Calculating live SKU P&amp;L, 3D Funnel &amp; Cost Sheet...</span>
+        </div>
+      )}
+
       {/* Smart Data Completeness & Upload Guidance */}
       {hasData && (
         <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
+      )}
+
+      {/* Profit status + Reconciliation (Phase 2) */}
+      {hasData && (profitStatus || reconciliation.length > 0) && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <div className="xl:col-span-4 glass-panel rounded-2xl p-4 space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wide text-slate-500">Profit status (truth label)</div>
+            <div className={cn(
+              "inline-flex items-center rounded-full px-3 py-1 text-xs font-extrabold",
+              profitStatus?.level === "verified" ? "bg-emerald-100 text-emerald-800" :
+              profitStatus?.level === "partial" ? "bg-amber-100 text-amber-800" :
+              "bg-sky-100 text-sky-800"
+            )}>
+              {profitStatus?.label ?? "Unknown"}
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              <strong>Verified Net Profit</strong> is cash-realized: <span className="font-mono">settlement - ads - COGS</span> (only for SKUs with cost). It does NOT guess missing COGS.
+            </p>
+            {profitStatus?.reasons?.length ? (
+              <ul className="text-[11px] text-slate-700 list-disc pl-4 space-y-0.5">
+                {profitStatus.reasons.map((r,i)=>(<li key={i}>{r}</li>))}
+              </ul>
+            ) : <div className="text-[11px] text-emerald-700">No blocking accuracy issues detected for this view.</div>}
+          </div>
+
+          <div className="xl:col-span-8 glass-panel rounded-2xl p-4">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wide text-slate-500">Reconciliation (order month)</div>
+                <p className="text-[11px] text-slate-500">Compare order net vs bank-settled amount and fee breakup. Mismatches/pending rows mean profit is not final.</p>
+              </div>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-[11px] min-w-[760px]">
+                <thead>
+                  <tr className="text-left text-slate-500 border-b border-violet-100">
+                    <th className="py-1.5 pr-2">Month</th>
+                    <th className="py-1.5 pr-2 text-right">Order Net</th>
+                    <th className="py-1.5 pr-2 text-right">Bank Net (settled)</th>
+                    <th className="py-1.5 pr-2 text-right">Fees+GST</th>
+                    <th className="py-1.5 pr-2 text-right">TCS/TDS</th>
+                    <th className="py-1.5 pr-2 text-right">Settled/Orders</th>
+                    <th className="py-1.5 pr-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reconciliation.map((r) => (
+                    <tr key={r.month} className="border-b border-slate-100/80">
+                      <td className="py-1.5 pr-2 font-semibold text-slate-800">{formatMonthLabel(r.month)}</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">{formatINR(r.orderNet,0)}</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">{formatINR(r.bankNet,0)}</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">{formatINR(r.marketplaceFees + r.gstOnFees,0)}</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">{formatINR(r.tcs + r.tds,0)}</td>
+                      <td className="py-1.5 pr-2 text-right">{r.settledOrderCount}/{r.activeOrderCount}</td>
+                      <td className="py-1.5 pr-2">
+                        <span className={cn("px-2 py-0.5 rounded-full font-bold",
+                          r.status==="ok" ? "bg-emerald-100 text-emerald-800" :
+                          r.status==="missing_fee_breakup" ? "bg-amber-100 text-amber-800" :
+                          r.status==="pending_settlement" ? "bg-sky-100 text-sky-800" : "bg-slate-100 text-slate-600"
+                        )}>{r.status.replaceAll("_"," ")}</span>
+                        <span className="ml-2 text-slate-500">{r.note}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Cohort Maturity Pill */}
@@ -1010,9 +1121,7 @@ export default function PnlPage() {
                   >
                     {formatINR(totals.netPnl, 0)}
                   </td>
-                  <td className="px-4 py-3 text-center text-xs text-slate-400">
-                    —
-                  </td>
+                  <td className="px-4 py-3 text-center text-xs text-slate-400">-</td>
                 </tr>
 
                 {pagedRows.map((row, idx) => (
@@ -1023,7 +1132,7 @@ export default function PnlPage() {
                     <td className="px-4 py-3">
                       <div className="font-bold text-slate-900">{row.sku}</div>
                       <div className="text-xs text-slate-500">
-                        {row.productName || "—"}
+                        {row.productName || "-"}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right text-xs">
