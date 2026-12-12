@@ -373,6 +373,43 @@ export function detectUploadTypeFromWorkbook(
   return fallbackType;
 }
 
+export function inferReportMeta(parsed: {uploadType: UploadType; orders?: NormalizedOrder[]; salesOrders?: NormalizedOrder[]; settlements?: NormalizedSettlement[]; ads?: NormalizedAd[]; costs?: NormalizedCost[];}): Record<string, unknown> {
+  const dates: string[] = [];
+  const skus = new Set<string>();
+  let rowsWithSku = 0;
+  let rowsWithDate = 0;
+  const pushDate = (d?: string | null) => { if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) { dates.push(d); rowsWithDate++; } };
+  const pushSku = (v?: string | null) => { const x = String(v||'').trim(); if (x) { skus.add(x.toUpperCase()); rowsWithSku++; } };
+
+  if (parsed.uploadType === 'orders') {
+    for (const r of parsed.orders || []) { pushDate(r.orderDate); pushSku(r.sku); }
+  } else if (parsed.uploadType === 'payments') {
+    for (const r of parsed.salesOrders || []) { pushDate(r.orderDate); pushSku(r.sku); }
+    for (const r of parsed.settlements || []) { pushDate(r.settlementDate); }
+  } else if (parsed.uploadType === 'ads') {
+    for (const r of parsed.ads || []) { pushDate(r.reportDate); pushSku(r.sku || undefined); }
+  } else if (parsed.uploadType === 'cost_sheet') {
+    for (const r of parsed.costs || []) { pushSku(r.sku); }
+  }
+  dates.sort();
+  const minDate = dates[0] || null;
+  const maxDate = dates[dates.length-1] || null;
+  const months = Array.from(new Set(dates.map(d=>d.slice(0,7)))).sort();
+  let granularity = 'unknown';
+  if (parsed.uploadType === 'ads') {
+    const hasDate = rowsWithDate > 0;
+    const hasSku = rowsWithSku > 0;
+    granularity = hasDate && hasSku ? 'sku_date' : hasDate ? 'date_campaign' : hasSku ? 'sku_summary' : 'summary';
+  } else if (parsed.uploadType === 'payments') {
+    granularity = ((parsed.salesOrders?.length ? 'sales_rows+' : '') + 'settlement_rows');
+  } else if (parsed.uploadType === 'orders') {
+    granularity = 'order_item';
+  } else if (parsed.uploadType === 'cost_sheet') {
+    granularity = 'sku_master';
+  }
+  return { minDate, maxDate, months, granularity, uniqueSkus: skus.size, rowsWithDate, rowsWithSku, salesRowCount: parsed.salesOrders?.length || 0, settlementRowCount: parsed.settlements?.length || 0 };
+}
+
 export function parseWorkbookForUpload(
   buffer: ArrayBuffer,
   uploadType: UploadType,
@@ -491,10 +528,12 @@ export function parseWorkbookForUpload(
         const hasBankSettle = settleRaw !== undefined && str(settleRaw) !== "";
         const rawSettleNum = hasBankSettle ? num(settleRaw) : invoiceAmt;
 
+        const refundAmt = Math.abs(num(pick(r, ["refund"])));
         const isReturn =
           eventType.includes("return") ||
           eventType.includes("cancel") ||
           eventType.includes("rto") ||
+          refundAmt > 0 ||
           (hasBankSettle && rawSettleNum < 0);
 
         const tcs = num(pick(r, ["total tcs deducted", "tcs", "tcs amount"]));
@@ -540,12 +579,22 @@ export function parseWorkbookForUpload(
               ? "RETURNED"
               : "DELIVERED",
             quantity: Math.max(1, num(pick(r, ["item quantity", "quantity"]) ?? 1)),
-            grossSales: isReturn ? 0 : Math.abs(invoiceAmt || Math.max(0, rawSettleNum)),
-            returnSales: isReturn ? Math.abs(invoiceAmt || rawSettleNum) : 0,
+            grossSales:
+              invoiceAmt > 0
+                ? Math.abs(invoiceAmt)
+                : isReturn
+                ? 0
+                : Math.max(0, rawSettleNum),
+            returnSales:
+              refundAmt > 0
+                ? refundAmt
+                : isReturn
+                ? Math.abs(invoiceAmt || rawSettleNum)
+                : 0,
             offerAmount: num(pick(r, ["total discount", "total offer amount"])),
             sellerOfferShare: num(pick(r, ["seller share", "my share"])),
             fulfilmentSource:
-              str(pick(r, ["is shopsy order"])).toLowerCase() === "yes"
+              str(pick(r, ["is shopsy order", "shopsy order"])).toLowerCase() === "yes"
                 ? "Shopsy"
                 : str(pick(r, ["fulfilment type", "fulfillment type"])) || "Flipkart",
             state: str(pick(r, ["customer s delivery state", "delivery state"])) || null,
@@ -555,9 +604,20 @@ export function parseWorkbookForUpload(
 
         const chargedWeightRaw = pick(r, [
           "charged weight",
+          "chargeable wt slab",
           "dead weight",
           "order weight",
         ]);
+        const chargedWeightNum =
+          chargedWeightRaw !== undefined && str(chargedWeightRaw) !== ""
+            ? num(chargedWeightRaw)
+            : null;
+        const chargedWeightGrams =
+          chargedWeightNum !== null && chargedWeightNum > 0
+            ? chargedWeightNum < 50
+              ? Math.round(chargedWeightNum * 1000)
+              : Math.round(chargedWeightNum)
+            : null;
 
         settlements.push({
           orderItemId,
@@ -582,10 +642,7 @@ export function parseWorkbookForUpload(
           claimPayment: Math.abs(
             num(pick(r, ["spf claim", "claim payment", "protection fund"]))
           ),
-          chargedWeightGrams:
-            chargedWeightRaw !== undefined && str(chargedWeightRaw) !== ""
-              ? num(chargedWeightRaw)
-              : null,
+          chargedWeightGrams,
         });
       }
     }

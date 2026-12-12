@@ -55,8 +55,39 @@ export interface SkuPnlRow {
   tds: number;
   flipkartGstCredit: number;
   cogs: number | null;
-  netPnl: number | null;
+  netPnl: number | null; // cash-realized verified (settlement - ads - cogs)
+  // Phase 2 layers
+  returnLoss: number; // COGS attributed to returned+RTO units (transparent; already included in cogs)
+  netPnlAfterLoss: number | null; // conservative explicit = netPnl (loss already included in cogs)
+  estimatedOutputGst: number;
+  estimatedInputGstCredit: number; // fee GST + ads GST + purchase/packaging GST credit estimate
+  netPnlAfterGstEstimate: number | null; // informational estimate only (NOT cash)
   ordersList: OrderDetailItem[];
+}
+
+export interface ReconciliationRow {
+  month: string; // YYYY-MM (order month)
+  orderGross: number;
+  orderReturn: number;
+  orderNet: number;
+  settledValue: number;
+  claimPayment: number;
+  marketplaceFees: number;
+  gstOnFees: number;
+  tcs: number;
+  tds: number;
+  bankNet: number;
+  feeComponentTotal: number;
+  activeOrderCount: number;
+  settledOrderCount: number;
+  status: "ok" | "pending_settlement" | "missing_fee_breakup" | "no_orders";
+  note: string;
+}
+
+export interface ProfitStatus {
+  level: "verified" | "partial" | "pending";
+  label: string;
+  reasons: string[];
 }
 
 export interface OverdueOrderItem {
@@ -183,6 +214,8 @@ export async function computeAccountPnl(
         });
 
   // Merge Order.xlsx + Payment.xlsx (Sales Report) by normalized orderItemId so quantities are NEVER double-counted!
+  // IMPORTANT: same orderItemId = same physical order line. Never SUM gross/return across duplicates
+  // (duplicate DB rows / overlapping reports would inflate Net Sales). Prefer the most complete record.
   const mergedOrderMap = new Map<string, (typeof rawCombined)[number]>();
   for (const o of rawCombined) {
     const itemKey = normOrderItemId(o.orderItemId);
@@ -190,31 +223,35 @@ export async function computeAccountPnl(
     if (!prev) {
       mergedOrderMap.set(itemKey, { ...o, orderItemId: itemKey });
     } else {
-      const nextGross = prev.grossSales + o.grossSales;
-      const nextReturn = prev.returnSales + o.returnSales;
+      const prevHasSales = prev.grossSales > 0 || Math.abs(prev.returnSales) > 0;
+      const nextHasSales = o.grossSales > 0 || Math.abs(o.returnSales) > 0;
+      const preferNextSales =
+        (!prevHasSales && nextHasSales) ||
+        (nextHasSales &&
+          (o.grossSales > prev.grossSales ||
+            (o.grossSales === prev.grossSales && Math.abs(o.returnSales) >= Math.abs(prev.returnSales))));
+      const chosenGross = preferNextSales ? o.grossSales : prev.grossSales;
+      const chosenReturn =
+        Math.abs(o.returnSales) > 0 || Math.abs(prev.returnSales) === 0
+          ? (preferNextSales ? o.returnSales : prev.returnSales || o.returnSales)
+          : prev.returnSales;
       const oUpper = o.status.toUpperCase();
       const prevUpper = prev.status.toUpperCase();
       let mergedStatus = prev.status;
-      if (
-        oUpper === "RTO" ||
-        oUpper === "CANCELLED" ||
-        oUpper === "RETURNED" ||
-        oUpper === "RETURN"
-      ) {
+      if (oUpper === "RTO" || oUpper === "CANCELLED" || oUpper === "RETURNED" || oUpper === "RETURN") {
         mergedStatus = o.status;
-      } else if (
-        nextGross > 0 &&
-        Math.abs(nextReturn) >= nextGross &&
-        prevUpper === "DELIVERED"
-      ) {
+      } else if (chosenGross > 0 && Math.abs(chosenReturn) >= chosenGross && prevUpper === "DELIVERED") {
         mergedStatus = "RETURNED";
+      } else if (oUpper === "DELIVERED" && prevUpper === "READY_TO_SHIP") {
+        mergedStatus = o.status;
       }
-
       mergedOrderMap.set(itemKey, {
         ...prev,
         orderItemId: itemKey,
-        grossSales: nextGross,
-        returnSales: nextReturn,
+        sku: prev.sku || o.sku,
+        orderDate: prev.orderDate || o.orderDate,
+        grossSales: chosenGross,
+        returnSales: chosenReturn,
         offerAmount: Math.max(prev.offerAmount, o.offerAmount),
         sellerOfferShare: Math.max(prev.sellerOfferShare, o.sellerOfferShare),
         state: o.state || prev.state,
@@ -400,6 +437,11 @@ export async function computeAccountPnl(
       flipkartGstCredit: 0,
       cogs: cost ? 0 : null,
       netPnl: cost ? 0 : null,
+      returnLoss: 0,
+      netPnlAfterLoss: cost ? 0 : null,
+      estimatedOutputGst: 0,
+      estimatedInputGstCredit: 0,
+      netPnlAfterGstEstimate: cost ? 0 : null,
       ordersList: [],
     };
 
@@ -470,7 +512,7 @@ export async function computeAccountPnl(
       });
     }
 
-    // Only charge full DELIVERED COGS when the order actually has Gross Sales > 0 (never charge ₹500+ product COGS on a ₹14 cashback-only row with ₹0 sales!)
+    // Only charge COGS when order actually has sales/settlement evidence (no fake COGS on cashback-only zero-sale rows)
     const hasSaleOrReturn = o.grossSales > 0 || Math.abs(o.returnSales) > 0;
     if (cost && row.cogs !== null && (hasSaleOrReturn || Boolean(settle))) {
       const baseProduct =
@@ -481,32 +523,39 @@ export async function computeAccountPnl(
           : cost.productCost;
 
       let orderCogs = 0;
+      let orderReturnLoss = 0;
       if ((status === "DELIVERED" || status === "REPLACEMENT") && o.grossSales > 0) {
         orderCogs = (baseProduct + cost.packagingCost) * o.quantity;
       } else if (status === "RTO" || status === "RETURNED" || status === "RETURN") {
-        orderCogs =
-          (baseProduct * (cost.returnLossPct / 100) + cost.rtoPackagingLoss) *
-          o.quantity;
+        orderCogs = (baseProduct * (cost.returnLossPct / 100) + cost.rtoPackagingLoss) * o.quantity;
+        orderReturnLoss = orderCogs; // this COGS is the return/RTO loss component
       }
       row.cogs += orderCogs;
+      row.returnLoss += orderReturnLoss;
+
+      // Phase 2: GST estimate (informational only). Output GST on net sales (inclusive assumption when selling GST% present).
+      const sellingGstPct = Math.max(0, Number(cost.sellingGstPct || 0));
+      if (orderNetSales > 0 && sellingGstPct > 0) {
+        row.estimatedOutputGst += orderNetSales * (sellingGstPct / (100 + sellingGstPct));
+      }
+      // Input credit estimate on product+packaging (based on configured purchase/packaging GST%)
+      const purchaseGstPct = Math.max(0, Number(cost.purchaseGstPct || 0));
+      const packagingGstPct = Math.max(0, Number(cost.packagingGstPct || 0));
+      if (orderCogs > 0) {
+        const productComponent = (status === "DELIVERED" || status === "REPLACEMENT") ? baseProduct * o.quantity : (baseProduct * (cost.returnLossPct / 100) * o.quantity);
+        const packagingComponent = (status === "DELIVERED" || status === "REPLACEMENT") ? cost.packagingCost * o.quantity : cost.rtoPackagingLoss * o.quantity;
+        row.estimatedInputGstCredit += productComponent * (purchaseGstPct / (100 + purchaseGstPct));
+        row.estimatedInputGstCredit += packagingComponent * (packagingGstPct / (100 + packagingGstPct));
+      }
 
       const dateKey = (o.orderDate || "").slice(0, 10) || "Unknown";
-      const tPrev = trendMap.get(dateKey) ?? {
-        month: dateKey,
-        netSales: 0,
-        netProfit: 0,
-      };
+      const tPrev = trendMap.get(dateKey) ?? { month: dateKey, netSales: 0, netProfit: 0 };
       tPrev.netSales += orderNetSales;
-      tPrev.netProfit +=
-        (settle ? settle.settlementValue + settle.claimPayment : 0) - orderCogs;
+      tPrev.netProfit += (settle ? settle.settlementValue + settle.claimPayment : 0) - orderCogs;
       trendMap.set(dateKey, tPrev);
     } else {
       const dateKey = (o.orderDate || "").slice(0, 10) || "Unknown";
-      const tPrev = trendMap.get(dateKey) ?? {
-        month: dateKey,
-        netSales: 0,
-        netProfit: 0,
-      };
+      const tPrev = trendMap.get(dateKey) ?? { month: dateKey, netSales: 0, netProfit: 0 };
       tPrev.netSales += orderNetSales;
       trendMap.set(dateKey, tPrev);
     }
@@ -533,6 +582,22 @@ export async function computeAccountPnl(
     } else {
       unattributedAds += a.adSpend;
       unattributedAdsGst += a.adGstCredit;
+    }
+  }
+
+  // Robustness: SKU-level ads whose SKU has no order row in this view would be lost from totals.
+  // Fold them into the unattributed pool so total ads remain fully accounted for.
+  let orphanSkuAds = 0;
+  let orphanSkuAdsGst = 0;
+  let orphanSkuCount = 0;
+  for (const [adSku, v] of Array.from(skuAdsMap.entries())) {
+    if (!skuMap.has(adSku)) {
+      orphanSkuAds += v.spend;
+      orphanSkuAdsGst += v.gst;
+      orphanSkuCount += 1;
+      unattributedAds += v.spend;
+      unattributedAdsGst += v.gst;
+      skuAdsMap.delete(adSku);
     }
   }
 
@@ -570,6 +635,14 @@ export async function computeAccountPnl(
 
     row.netPnl =
       row.cogs !== null ? row.netSettlement - row.adsCost - row.cogs : null;
+    // Phase 2: after-loss is explicit (return/RTO loss already inside COGS in this model).
+    row.netPnlAfterLoss = row.netPnl;
+    // Add fee GST credit + ad GST credit into informational input credit estimate.
+    row.estimatedInputGstCredit += (row.flipkartGstCredit || 0) + (row.adGstCredit || 0);
+    row.netPnlAfterGstEstimate =
+      row.netPnl !== null
+        ? row.netPnl + row.estimatedInputGstCredit - row.estimatedOutputGst
+        : null;
   }
 
   const filteredRows = opts.verifiedCostOnly
@@ -590,15 +663,32 @@ export async function computeAccountPnl(
       acc.claimPayment += r.claimPayment;
       acc.netSettlement += r.netSettlement;
       acc.adsCost += r.adsCost;
-      acc.cogs += r.cogs ?? 0;
-      acc.verifiedNetProfit += r.netPnl ?? 0;
+      acc.tcs += r.tcs;
+      acc.tds += r.tds;
       acc.totalDispatched += r.totalDispatched;
       acc.deliveredQty += r.deliveredQty;
       acc.rtoQty += r.rtoQty;
       acc.returnQty += r.returnQty;
       acc.replacementQty += r.replacementQty;
-      acc.tcs += r.tcs;
-      acc.tds += r.tds;
+      acc.returnLoss += r.returnLoss || 0;
+      acc.estimatedOutputGst += r.estimatedOutputGst || 0;
+      acc.estimatedInputGstCredit += r.estimatedInputGstCredit || 0;
+
+      if (r.cogs !== null && r.netPnl !== null) {
+        acc.cogs += r.cogs;
+        acc.verifiedNetProfit += r.netPnl;
+        acc.verifiedNetProfitAfterLoss += (r.netPnlAfterLoss ?? r.netPnl);
+        acc.verifiedNetProfitAfterGstEstimate += (r.netPnlAfterGstEstimate ?? r.netPnl);
+        acc.costedSkuCount += 1;
+        acc.costedNetSales += r.netSales;
+        acc.costedSettlement += r.netSettlement;
+        acc.costedAds += r.adsCost;
+      } else {
+        acc.uncostedSkuCount += 1;
+        acc.uncostedNetSales += r.netSales;
+        acc.uncostedSettlement += r.netSettlement;
+        acc.uncostedAds += r.adsCost;
+      }
       return acc;
     },
     {
@@ -612,6 +702,8 @@ export async function computeAccountPnl(
       adsCost: 0,
       cogs: 0,
       verifiedNetProfit: 0,
+      verifiedNetProfitAfterLoss: 0,
+      verifiedNetProfitAfterGstEstimate: 0,
       totalDispatched: 0,
       deliveredQty: 0,
       rtoQty: 0,
@@ -619,8 +711,23 @@ export async function computeAccountPnl(
       replacementQty: 0,
       tcs: 0,
       tds: 0,
+      returnLoss: 0,
+      estimatedOutputGst: 0,
+      estimatedInputGstCredit: 0,
+      costedSkuCount: 0,
+      costedNetSales: 0,
+      costedSettlement: 0,
+      costedAds: 0,
+      uncostedSkuCount: 0,
+      uncostedNetSales: 0,
+      uncostedSettlement: 0,
+      uncostedAds: 0,
     }
   );
+
+  // Profit clarity: for uncosted SKUs we know settlement+ads but NOT COGS.
+  // This is an upper-bound before missing COGS (actual profit will be lower once costs are filled).
+  const uncostedProfitBeforeCogs = summary.uncostedSettlement - summary.uncostedAds;
 
   // Ads Summary (PAL vs PCA) + Top Campaigns & Top Ad SKUs
   const campaignMap = new Map<
@@ -733,6 +840,59 @@ export async function computeAccountPnl(
     ),
   };
 
+  // Phase 2: reconciliation panel (month-wise, order-month based, cash truth from settlement rows)
+  const reconMap = new Map<string, ReconciliationRow>();
+  for (const o of orderRows) {
+    const month = (o.orderDate || "").slice(0,7) || "Unknown";
+    const row = reconMap.get(month) ?? {
+      month,
+      orderGross: 0, orderReturn: 0, orderNet: 0,
+      settledValue: 0, claimPayment: 0, marketplaceFees: 0, gstOnFees: 0, tcs: 0, tds: 0,
+      bankNet: 0, feeComponentTotal: 0, activeOrderCount: 0, settledOrderCount: 0,
+      status: "no_orders" as const, note: "",
+    };
+    const status = o.status.toUpperCase();
+    const active = status !== "CANCELLED";
+    if (active) row.activeOrderCount += 1;
+    row.orderGross += o.grossSales;
+    row.orderReturn += Math.abs(o.returnSales);
+    row.orderNet += (o.grossSales - Math.abs(o.returnSales));
+    const settle = settleByItem.get(normOrderItemId(o.orderItemId));
+    if (settle) {
+      row.settledOrderCount += 1;
+      row.settledValue += settle.settlementValue;
+      row.claimPayment += settle.claimPayment;
+      row.marketplaceFees += settle.mpFee;
+      row.gstOnFees += settle.gstOnFees;
+      row.tcs += settle.tcs;
+      row.tds += settle.tds;
+      row.bankNet += settle.settlementValue + settle.claimPayment;
+      row.feeComponentTotal += settle.mpFee + settle.gstOnFees + settle.tcs + settle.tds;
+    }
+    reconMap.set(month, row);
+  }
+  const reconciliation: ReconciliationRow[] = Array.from(reconMap.values())
+    .sort((a,b)=>a.month.localeCompare(b.month))
+    .map((r) => {
+      if (r.activeOrderCount === 0) return { ...r, status: "no_orders" as const, note: "No active orders." };
+      if (r.settledOrderCount === 0) return { ...r, status: "pending_settlement" as const, note: "No settlement received yet for these orders." };
+      if (r.marketplaceFees === 0 && r.bankNet > 0) return { ...r, status: "missing_fee_breakup" as const, note: "Settlement received but fee breakup missing (upload detailed settlement report)." };
+      if (r.settledOrderCount < r.activeOrderCount) return { ...r, status: "pending_settlement" as const, note: `${r.activeOrderCount - r.settledOrderCount} order(s) still pending settlement.` };
+      return { ...r, status: "ok" as const, note: "Settled and fee breakup present." };
+    });
+
+  // Phase 2: profit status (truth label)
+  const profitStatusReasons: string[] = [];
+  if (summary.uncostedSkuCount > 0) profitStatusReasons.push(`${summary.uncostedSkuCount} SKU(s) missing cost (profit understated/unknown for them).`);
+  if (pendingOrders > 0) profitStatusReasons.push(`${pendingOrders} order(s) pending settlement.`);
+  if (summary.mpFees === 0 && summary.netSettlement > 0) profitStatusReasons.push("Marketplace fee breakup missing in payment report.");
+  if (orphanSkuAds > 0) profitStatusReasons.push(`Rs.${Math.round(orphanSkuAds).toLocaleString("en-IN")} ads could not be SKU-mapped to orders in this view.`);
+  const profitStatus: ProfitStatus = {
+    level: summary.uncostedSkuCount > 0 ? "partial" : (pendingOrders > 0 ? "pending" : "verified"),
+    label: summary.uncostedSkuCount > 0 ? "Partial (missing costs)" : (pendingOrders > 0 ? "Pending settlement" : "Verified (cash-realized)"),
+    reasons: profitStatusReasons,
+  };
+
   return {
     hasData,
     availableMonths,
@@ -749,6 +909,8 @@ export async function computeAccountPnl(
     topAdSkus,
     stateRtoList,
     trendData,
+    reconciliation,
+    profitStatus,
     dataDiagnostics: {
       settledOnly,
       totalActiveOrders,
@@ -758,6 +920,40 @@ export async function computeAccountPnl(
       fullAccountAds: totalAccountAds,
       missingCostSkus: Math.max(0, totalSkus - costedSkus),
       missingMpFees: summary.netSettlement > 0 && summary.mpFees === 0,
+      settlementExceedsNetSales: summary.netSettlement > summary.netSales + 100,
+      duplicateOrderRowsMerged: Math.max(0, rawOrderRows.length - mergedOrderMap.size),
+      duplicateSaleAmountAvoided: Math.max(
+        0,
+        rawOrderRows.reduce((a, r) => a + (r.grossSales - Math.abs(r.returnSales)), 0) -
+          allRows.reduce((a, r) => a + r.netSales, 0)
+      ),
+      orphanSkuAdSpend: orphanSkuAds,
+      orphanSkuCount,
+      costedSkuCount: summary.costedSkuCount,
+      uncostedSkuCount: summary.uncostedSkuCount,
+      uncostedNetSales: summary.uncostedNetSales,
+      uncostedSettlement: summary.uncostedSettlement,
+      uncostedAds: summary.uncostedAds,
+      uncostedProfitBeforeCogs,
+      verifiedNetProfit: summary.verifiedNetProfit,
+      verifiedNetProfitAfterLoss: summary.verifiedNetProfitAfterLoss,
+      verifiedNetProfitAfterGstEstimate: summary.verifiedNetProfitAfterGstEstimate,
+      returnLoss: summary.returnLoss,
+      isProfitIncomplete: summary.uncostedSkuCount > 0 || pendingOrders > 0,
+      profitAccuracyNotes: [
+        summary.uncostedSkuCount > 0
+          ? `${summary.uncostedSkuCount} SKU(s) missing cost: real profit will be lower by their COGS.`
+          : null,
+        summary.mpFees === 0 && summary.netSettlement > 0
+          ? "Payment report missing MP fee breakup; settlement may not reflect exact fee components."
+          : null,
+        orphanSkuAds > 0
+          ? `Rs.${Math.round(orphanSkuAds).toLocaleString("en-IN")} ads could not be SKU-mapped to orders in this view (allocated safely).`
+          : null,
+        pendingOrders > 0
+          ? `${pendingOrders} order(s) are pending settlement (profit is pending for them).`
+          : null,
+      ].filter(Boolean),
     },
   };
 }
