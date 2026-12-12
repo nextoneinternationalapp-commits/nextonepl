@@ -1,5 +1,5 @@
-import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+﻿import { NextResponse } from "next/server";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   uploadBatches,
@@ -17,6 +17,57 @@ import type {
 
 export const maxDuration = 60;
 
+type ImportStats = {
+  inserted: number;
+  updated: number;
+  skippedDuplicate: number;
+  conflicts: number;
+  warnings: string[];
+};
+
+const emptyStats = (): ImportStats => ({
+  inserted: 0,
+  updated: 0,
+  skippedDuplicate: 0,
+  conflicts: 0,
+  warnings: [],
+});
+
+function mergeStats(a: ImportStats, b: ImportStats): ImportStats {
+  return {
+    inserted: a.inserted + b.inserted,
+    updated: a.updated + b.updated,
+    skippedDuplicate: a.skippedDuplicate + b.skippedDuplicate,
+    conflicts: a.conflicts + b.conflicts,
+    warnings: [...a.warnings, ...b.warnings].slice(0, 20),
+  };
+}
+
+function normId(v: unknown) {
+  return String(v ?? "").replace(/^"+|"+$/g, "").replace(/^OI:\s*/i, "").trim();
+}
+function normSku(v: unknown) {
+  return String(v ?? "").replace(/\s+/g, " ").trim().toUpperCase();
+}
+function moneyKey(n: number) {
+  return Number(n || 0).toFixed(2);
+}
+function settlementSig(s: { orderItemId: string; settlementDate?: string | null; settlementValue: number; claimPayment: number; marketplaceFee: number; shippingFee: number; tcs: number; tds: number }) {
+  return [
+    normId(s.orderItemId),
+    s.settlementDate ?? "",
+    moneyKey(s.settlementValue),
+    moneyKey(s.claimPayment),
+    moneyKey(s.marketplaceFee),
+    moneyKey(s.shippingFee),
+    moneyKey(s.tcs),
+    moneyKey(s.tds),
+  ].join("|");
+}
+function adSig(a: { reportType: string; campaignName?: string | null; sku?: string | null; reportDate?: string | null; adSpend: number }) {
+  return [a.reportType || "PLA", a.campaignName ?? "", normSku(a.sku ?? ""), a.reportDate ?? "", moneyKey(a.adSpend)].join("|");
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -26,6 +77,8 @@ export async function POST(req: Request) {
     const batchId = String(body.batchId ?? crypto.randomUUID());
     const totalRows = Number(body.totalRows ?? 0);
     const isFirstChunk = Boolean(body.isFirstChunk);
+    const fileHash = typeof body.fileHash === "string" && body.fileHash ? String(body.fileHash) : null;
+    const metaJson = typeof body.metaJson === "string" ? body.metaJson : (body.meta ? JSON.stringify(body.meta) : null);
 
     if (!accountId || !uploadType || !fileName) {
       return NextResponse.json(
@@ -35,19 +88,34 @@ export async function POST(req: Request) {
     }
 
     const db = getDb();
+    const stats = emptyStats();
 
-    // Helper: auto-register any new SKUs into sku_costs with productCost=0
+    // Phase 1: exact-file fingerprint guard (content-based, filename-independent)
+    if (isFirstChunk && fileHash) {
+      const existing = await db
+        .select({ id: uploadBatches.id, fileName: uploadBatches.fileName, uploadedAt: uploadBatches.uploadedAt })
+        .from(uploadBatches)
+        .where(and(eq(uploadBatches.accountId, accountId), eq(uploadBatches.fileHash, fileHash), eq(uploadBatches.uploadType, uploadType)));
+      if (existing.length > 0) {
+        return NextResponse.json({
+          ok: true,
+          duplicate: true,
+          batchId: existing[0].id,
+          message: `Duplicate file content skipped (already imported as "${existing[0].fileName}").`,
+          stats: { ...emptyStats(), skippedDuplicate: totalRows || 1, warnings: ["Exact same file content was already imported for this account. Skipped to protect data accuracy."] },
+        });
+      }
+    }
+
     const ensureSkusInCostSheet = async (skuNames: string[]) => {
-      const unique = Array.from(
-        new Set(skuNames.map((s) => s.trim()).filter(Boolean))
-      );
+      const unique = Array.from(new Set(skuNames.map((s) => String(s || "").trim()).filter(Boolean)));
       if (unique.length === 0) return;
       const existing = await db
         .select({ sku: skuCosts.sku })
         .from(skuCosts)
         .where(eq(skuCosts.accountId, accountId));
-      const existingSet = new Set(existing.map((e) => e.sku.toLowerCase()));
-      const missing = unique.filter((s) => !existingSet.has(s.toLowerCase()));
+      const existingSet = new Set(existing.map((e) => normSku(e.sku)));
+      const missing = unique.filter((s) => !existingSet.has(normSku(s)));
       if (missing.length === 0) return;
       const now = new Date();
       const rowsToInsert = missing.map((sku) => ({
@@ -66,26 +134,24 @@ export async function POST(req: Request) {
         actualWeightGrams: 500,
         updatedAt: now,
       }));
-      for (let i = 0; i < rowsToInsert.length; i += 200) {
-        await db.insert(skuCosts).values(rowsToInsert.slice(i, i + 200));
+      for (let i = 0; i < rowsToInsert.length; i += 80) {
+        await db.insert(skuCosts).values(rowsToInsert.slice(i, i + 80)).onConflictDoNothing();
       }
     };
 
-    // Duplicate-safe Order upsert by orderItemId (merges Order.xlsx + Payment.xlsx cleanly)
-    const upsertOrders = async (incoming: NormalizedOrder[]) => {
-      if (incoming.length === 0) return;
-      const existingRows = await db
-        .select()
-        .from(orders)
-        .where(eq(orders.accountId, accountId));
-      const existingMap = new Map(
-        existingRows.map((r) => [r.orderItemId, r])
-      );
+    // Phase 1: source-priority merge. Payments/sales report is money-truth for amounts; Orders is truth for status/dispatch identity.
+    const upsertOrders = async (incoming: NormalizedOrder[], source: "orders" | "payments_sales") => {
+      const st = emptyStats();
+      if (incoming.length === 0) return st;
+      const existingRows = await db.select().from(orders).where(eq(orders.accountId, accountId));
+      const existingMap = new Map(existingRows.map((r) => [normId(r.orderItemId), r]));
 
       const toInsert: (typeof orders.$inferInsert)[] = [];
       const toUpdate: { id: string; patch: Partial<typeof orders.$inferInsert> }[] = [];
 
-      for (const o of incoming) {
+      for (const raw of incoming) {
+        const o = { ...raw, orderItemId: normId(raw.orderItemId), sku: String(raw.sku || "").trim() };
+        if (!o.orderItemId) { st.skippedDuplicate++; continue; }
         const prev = existingMap.get(o.orderItemId);
         if (!prev) {
           const row: typeof orders.$inferInsert = {
@@ -109,80 +175,97 @@ export async function POST(req: Request) {
           };
           toInsert.push(row);
           existingMap.set(o.orderItemId, row as (typeof existingRows)[number]);
+          st.inserted++;
         } else {
-          const preferStatus =
-            o.status.toUpperCase() === "RTO" ||
-            o.status.toUpperCase() === "CANCELLED"
-              ? o.status
-              : prev.status === "DELIVERED" && o.status !== "DELIVERED"
-              ? o.status
-              : prev.status;
+          // conflict detection: same item but materially different identity
+          if (prev.sku && o.sku && normSku(prev.sku) !== normSku(o.sku)) {
+            st.conflicts++;
+            st.warnings.push(`SKU conflict for ${o.orderItemId}: kept "${prev.sku}", saw "${o.sku}" (${source}).`);
+          }
+          const prevStatus = String(prev.status || "").toUpperCase();
+          const nextStatus = String(o.status || "").toUpperCase();
+          // Orders report owns status progression; payments_sales should not downgrade delivered->unknown
+          let mergedStatus = prev.status;
+          if (source === "orders") {
+            if (nextStatus === "RTO" || nextStatus === "CANCELLED" || nextStatus === "RETURNED" || nextStatus === "RETURN") mergedStatus = o.status;
+            else if (prevStatus === "READY_TO_SHIP" || !prevStatus) mergedStatus = o.status || prev.status;
+            else mergedStatus = prev.status;
+          } else {
+            // payments_sales: only set status if missing/placeholder
+            if (!prevStatus || prevStatus === "READY_TO_SHIP") mergedStatus = o.status || prev.status;
+          }
+
+          // Payments/sales is money source of truth for gross/return/offer; Orders fills only when missing
+          const moneyFromPayments = source === "payments_sales";
+          const prevHasMoney = (prev.grossSales || 0) > 0 || Math.abs(prev.returnSales || 0) > 0;
+          const nextHasMoney = (o.grossSales || 0) > 0 || Math.abs(o.returnSales || 0) > 0;
+          const useNextMoney = moneyFromPayments ? nextHasMoney : (!prevHasMoney && nextHasMoney);
 
           toUpdate.push({
             id: prev.id,
             patch: {
-              status: preferStatus,
-              grossSales: o.grossSales > 0 ? o.grossSales : prev.grossSales,
-              returnSales: o.returnSales > 0 ? o.returnSales : prev.returnSales,
-              offerAmount: Math.max(prev.offerAmount, o.offerAmount),
-              sellerOfferShare: Math.max(
-                prev.sellerOfferShare,
-                o.sellerOfferShare
-              ),
-              fulfilmentSource: o.fulfilmentSource || prev.fulfilmentSource,
-              state: o.state || prev.state,
-              pincode: o.pincode || prev.pincode,
+              sku: prev.sku || o.sku,
+              orderDate: prev.orderDate || o.orderDate,
+              status: mergedStatus,
+              grossSales: useNextMoney ? o.grossSales : prev.grossSales,
+              returnSales: useNextMoney ? o.returnSales : (Math.abs(o.returnSales) > 0 && Math.abs(prev.returnSales) === 0 ? o.returnSales : prev.returnSales),
+              offerAmount: moneyFromPayments ? Math.max(prev.offerAmount, o.offerAmount) : (prev.offerAmount || o.offerAmount),
+              sellerOfferShare: moneyFromPayments ? Math.max(prev.sellerOfferShare, o.sellerOfferShare) : (prev.sellerOfferShare || o.sellerOfferShare),
+              fulfilmentSource: prev.fulfilmentSource || o.fulfilmentSource,
+              state: prev.state || o.state,
+              pincode: prev.pincode || o.pincode,
             },
           });
+          st.updated++;
         }
       }
 
-      for (let i = 0; i < toInsert.length; i += 200) {
-        await db.insert(orders).values(toInsert.slice(i, i + 200));
+      for (let i = 0; i < toInsert.length; i += 80) {
+        await db.insert(orders).values(toInsert.slice(i, i + 80)).onConflictDoNothing();
       }
       for (let i = 0; i < toUpdate.length; i += 100) {
         const slice = toUpdate.slice(i, i + 100);
         if (slice.length > 0) {
           await db.batch(
-            slice.map((u) =>
-              db.update(orders).set(u.patch).where(eq(orders.id, u.id))
-            ) as unknown as Parameters<typeof db.batch>[0]
+            slice.map((u) => db.update(orders).set(u.patch).where(eq(orders.id, u.id))) as unknown as Parameters<typeof db.batch>[0]
           );
         }
       }
       await ensureSkusInCostSheet(incoming.map((o) => o.sku));
+      return st;
     };
 
-    // Duplicate-safe Settlement insert (allows multiple distinct events per orderItemId, blocks exact re-uploads)
     const insertUniqueSettlements = async (incoming: NormalizedSettlement[]) => {
-      if (incoming.length === 0) return;
+      const st = emptyStats();
+      if (incoming.length === 0) return st;
       const existingRows = await db
         .select({
           orderItemId: settlements.orderItemId,
           settlementDate: settlements.settlementDate,
           settlementValue: settlements.settlementValue,
           claimPayment: settlements.claimPayment,
+          marketplaceFee: settlements.marketplaceFee,
+          shippingFee: settlements.shippingFee,
+          tcs: settlements.tcs,
+          tds: settlements.tds,
         })
         .from(settlements)
         .where(eq(settlements.accountId, accountId));
 
-      const sigSet = new Set(
-        existingRows.map(
-          (r) =>
-            `${r.orderItemId}|${r.settlementDate ?? ""}|${r.settlementValue}|${r.claimPayment}`
-        )
-      );
-
+      const sigSet = new Set(existingRows.map((r) => settlementSig(r as any)));
       const toInsert: (typeof settlements.$inferInsert)[] = [];
       for (const s of incoming) {
-        const sig = `${s.orderItemId}|${s.settlementDate ?? ""}|${s.settlementValue}|${s.claimPayment}`;
-        if (sigSet.has(sig)) continue;
+        const item = normId(s.orderItemId);
+        if (!item) { st.skippedDuplicate++; continue; }
+        const normalized = { ...s, orderItemId: item };
+        const sig = settlementSig(normalized as any);
+        if (sigSet.has(sig)) { st.skippedDuplicate++; continue; }
         sigSet.add(sig);
         toInsert.push({
           id: crypto.randomUUID(),
           accountId,
           batchId,
-          orderItemId: s.orderItemId,
+          orderItemId: item,
           orderId: s.orderId,
           settlementDate: s.settlementDate,
           settlementValue: s.settlementValue,
@@ -199,13 +282,15 @@ export async function POST(req: Request) {
           chargedWeightGrams: s.chargedWeightGrams,
           rawJson: null,
         });
+        st.inserted++;
       }
-
-      for (let i = 0; i < toInsert.length; i += 200) {
-        await db.insert(settlements).values(toInsert.slice(i, i + 200));
+      for (let i = 0; i < toInsert.length; i += 80) {
+        await db.insert(settlements).values(toInsert.slice(i, i + 80)).onConflictDoNothing();
       }
+      return st;
     };
 
+    // create batch on first chunk
     if (isFirstChunk) {
       await db.insert(uploadBatches).values({
         id: batchId,
@@ -214,56 +299,59 @@ export async function POST(req: Request) {
         fileName,
         rowCount: totalRows,
         status: "completed",
+        errorMessage: null,
+        fileHash,
+        metaJson,
         uploadedAt: new Date(),
-      });
+      }).onConflictDoNothing();
     }
 
+    let chunkStats = emptyStats();
+
     if (uploadType === "orders" && Array.isArray(body.orders)) {
-      await upsertOrders(body.orders as NormalizedOrder[]);
+      chunkStats = mergeStats(chunkStats, await upsertOrders(body.orders as NormalizedOrder[], "orders"));
     }
 
     if (uploadType === "payments") {
       if (Array.isArray(body.salesOrders) && body.salesOrders.length > 0) {
-        await upsertOrders(body.salesOrders as NormalizedOrder[]);
+        chunkStats = mergeStats(chunkStats, await upsertOrders(body.salesOrders as NormalizedOrder[], "payments_sales"));
       }
       if (Array.isArray(body.settlements) && body.settlements.length > 0) {
-        await insertUniqueSettlements(
-          body.settlements as NormalizedSettlement[]
-        );
+        chunkStats = mergeStats(chunkStats, await insertUniqueSettlements(body.settlements as NormalizedSettlement[]));
       }
     }
 
     if (uploadType === "ads" && Array.isArray(body.ads)) {
+      const incomingAds = body.ads as NormalizedAd[];
       const existingAds = await db
-        .select({
-          reportType: adsReports.reportType,
-          campaignName: adsReports.campaignName,
-          sku: adsReports.sku,
-          reportDate: adsReports.reportDate,
-          adSpend: adsReports.adSpend,
-        })
+        .select({ reportType: adsReports.reportType, campaignName: adsReports.campaignName, sku: adsReports.sku, reportDate: adsReports.reportDate, adSpend: adsReports.adSpend })
         .from(adsReports)
         .where(eq(adsReports.accountId, accountId));
-
-      const adSigSet = new Set(
-        existingAds.map(
-          (a) =>
-            `${a.reportType}|${a.campaignName ?? ""}|${a.sku ?? ""}|${a.reportDate ?? ""}|${a.adSpend}`
-        )
-      );
+      const adSigSet = new Set(existingAds.map((a) => adSig(a as any)));
+      // overlap guard: same sku+date+spend with different campaign/name means likely same data different granularity/export
+      const skuDateSpend = new Set(existingAds.filter(a=>a.sku && a.reportDate).map(a => `${normSku(a.sku!)}|${a.reportDate}|${moneyKey(a.adSpend)}`));
 
       const list: (typeof adsReports.$inferInsert)[] = [];
-      for (const a of body.ads as NormalizedAd[]) {
-        const sig = `${a.reportType}|${a.campaignName ?? ""}|${a.sku ?? ""}|${a.reportDate ?? ""}|${a.adSpend}`;
-        if (adSigSet.has(sig)) continue;
+      for (const a of incomingAds) {
+        const sig = adSig(a as any);
+        if (adSigSet.has(sig)) { chunkStats.skippedDuplicate++; continue; }
+        const overlapKey = a.sku && a.reportDate ? `${normSku(a.sku)}|${a.reportDate}|${moneyKey(a.adSpend)}` : null;
+        if (overlapKey && skuDateSpend.has(overlapKey)) {
+          // likely duplicate across different campaign naming/granularity
+          chunkStats.skippedDuplicate++;
+          chunkStats.warnings.push(`Skipped likely overlapping ad row for SKU ${a.sku} ${a.reportDate} (same spend already imported).`);
+          adSigSet.add(sig);
+          continue;
+        }
         adSigSet.add(sig);
+        if (overlapKey) skuDateSpend.add(overlapKey);
         list.push({
           id: crypto.randomUUID(),
           accountId,
           batchId,
           reportType: a.reportType,
           campaignName: a.campaignName,
-          sku: a.sku,
+          sku: a.sku ? String(a.sku).trim() : null,
           reportDate: a.reportDate,
           views: a.views,
           clicks: a.clicks,
@@ -273,10 +361,12 @@ export async function POST(req: Request) {
           adGstCredit: a.adGstCredit,
           rawJson: null,
         });
+        chunkStats.inserted++;
       }
-      for (let i = 0; i < list.length; i += 200) {
-        await db.insert(adsReports).values(list.slice(i, i + 200));
+      for (let i = 0; i < list.length; i += 80) {
+        await db.insert(adsReports).values(list.slice(i, i + 80)).onConflictDoNothing();
       }
+      await ensureSkusInCostSheet(incomingAds.map(a => a.sku || "").filter(Boolean) as string[]);
     }
 
     if (uploadType === "cost_sheet" && Array.isArray(body.costs)) {
@@ -286,48 +376,47 @@ export async function POST(req: Request) {
         .select({ id: skuCosts.id, sku: skuCosts.sku })
         .from(skuCosts)
         .where(eq(skuCosts.accountId, accountId));
-      const existingMap = new Map(
-        existingRows.map((r) => [r.sku.toLowerCase(), r.id])
-      );
+      const existingMap = new Map(existingRows.map((r) => [normSku(r.sku), r.id]));
 
       const toInsert: (typeof skuCosts.$inferInsert)[] = [];
       const toUpdate: { id: string; data: NormalizedCost }[] = [];
-
       for (const c of incoming) {
-        const existingId = existingMap.get(c.sku.toLowerCase());
-        if (existingId) {
-          toUpdate.push({ id: existingId, data: c });
-        } else {
-          toInsert.push({
-            id: crypto.randomUUID(),
-            accountId,
-            ...c,
-            updatedAt: now,
-          });
-          existingMap.set(c.sku.toLowerCase(), "pending");
+        const existingId = existingMap.get(normSku(c.sku));
+        if (existingId) { toUpdate.push({ id: existingId, data: c }); chunkStats.updated++; }
+        else {
+          toInsert.push({ id: crypto.randomUUID(), accountId, ...c, updatedAt: now });
+          existingMap.set(normSku(c.sku), "pending");
+          chunkStats.inserted++;
         }
       }
-
-      for (let i = 0; i < toInsert.length; i += 200) {
-        await db.insert(skuCosts).values(toInsert.slice(i, i + 200));
+      for (let i = 0; i < toInsert.length; i += 80) {
+        await db.insert(skuCosts).values(toInsert.slice(i, i + 80)).onConflictDoNothing();
       }
-
       for (let i = 0; i < toUpdate.length; i += 100) {
         const slice = toUpdate.slice(i, i + 100);
         if (slice.length > 0) {
           await db.batch(
-            slice.map((u) =>
-              db
-                .update(skuCosts)
-                .set({ ...u.data, updatedAt: now })
-                .where(eq(skuCosts.id, u.id))
-            ) as unknown as Parameters<typeof db.batch>[0]
+            slice.map((u) => db.update(skuCosts).set({ ...u.data, updatedAt: now }).where(eq(skuCosts.id, u.id))) as unknown as Parameters<typeof db.batch>[0]
           );
         }
       }
     }
 
-    return NextResponse.json({ ok: true, batchId });
+    // persist rolling stats on batch
+    if (fileHash || metaJson || chunkStats.inserted || chunkStats.updated || chunkStats.skippedDuplicate) {
+      try {
+        const prev = await db.select({ metaJson: uploadBatches.metaJson }).from(uploadBatches).where(eq(uploadBatches.id, batchId));
+        const prevMeta = prev[0]?.metaJson ? JSON.parse(prev[0].metaJson) : {};
+        const prevStats = (prevMeta.importStats as ImportStats | undefined) ?? emptyStats();
+        const merged = mergeStats(prevStats, chunkStats);
+        const nextMeta = { ...prevMeta, ...(metaJson ? { fileMeta: JSON.parse(metaJson) } : {}), importStats: merged, fileHash };
+        await db.update(uploadBatches).set({ metaJson: JSON.stringify(nextMeta), fileHash: fileHash ?? undefined }).where(eq(uploadBatches.id, batchId));
+      } catch {
+        // non-fatal; import already succeeded
+      }
+    }
+
+    return NextResponse.json({ ok: true, batchId, stats: chunkStats, duplicate: false });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Ingest failed" },
