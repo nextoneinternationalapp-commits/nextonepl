@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
@@ -19,11 +19,16 @@ export const uploadBatches = sqliteTable(
     uploadType: text("upload_type").notNull(), // orders | payments | ads | cost_sheet
     fileName: text("file_name").notNull(),
     rowCount: integer("row_count").notNull().default(0),
-    status: text("status").notNull().default("completed"), // processing | completed | failed
+    status: text("status").notNull().default("completed"), // processing | completed | failed | duplicate
     errorMessage: text("error_message"),
+    fileHash: text("file_hash"),
+    metaJson: text("meta_json"),
     uploadedAt: integer("uploaded_at", { mode: "timestamp" }).notNull(),
   },
-  (table) => [index("idx_batches_account").on(table.accountId)]
+  (table) => [
+    index("idx_batches_account").on(table.accountId),
+    index("idx_batches_account_hash").on(table.accountId, table.fileHash),
+  ]
 );
 
 export const skuCosts = sqliteTable(
@@ -77,6 +82,7 @@ export const orders = sqliteTable(
   (table) => [
     index("idx_orders_account_date").on(table.accountId, table.orderDate),
     index("idx_orders_item_id").on(table.orderItemId),
+    uniqueIndex("uq_orders_account_item").on(table.accountId, table.orderItemId),
   ]
 );
 

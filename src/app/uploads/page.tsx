@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   FileSpreadsheet,
@@ -425,12 +425,23 @@ export default function UploadsPage() {
     return { total, done, importing, failed, ready, overallProgress };
   }, [jobs]);
 
+  const [isImportingAll, setIsImportingAll] = useState(false);
+  const importJobToTursoRef = useRef(importJobToTurso);
+  importJobToTursoRef.current = importJobToTurso;
+
   const importAllReady = async () => {
+    if (isImportingAll) return;
     const readyJobs = jobs.filter(j=>j.status==='ready');
-    for (const j of readyJobs) {
-      // sequential to keep UI stable and avoid hammering DB
-      // eslint-disable-next-line no-await-in-loop
-      await importJobToTurso(j);
+    if (readyJobs.length === 0) return;
+    setIsImportingAll(true);
+    try {
+      for (const j of readyJobs) {
+        // sequential to keep UI stable and avoid hammering DB
+        // eslint-disable-next-line no-await-in-loop
+        await importJobToTursoRef.current(j);
+      }
+    } finally {
+      setIsImportingAll(false);
     }
   };
 
@@ -491,8 +502,8 @@ export default function UploadsPage() {
               {refreshingReports ? " Generating/refreshing reports..." : ""}
             </div>
             {importSummary.ready > 0 && (
-              <button onClick={importAllReady} className="mt-2 w-full rounded-xl bg-violet-600 text-white text-xs font-bold py-2 hover:bg-violet-700 transition cursor-pointer">
-                Import all ready ({importSummary.ready})
+              <button onClick={importAllReady} disabled={isImportingAll || importSummary.importing>0} className="mt-2 w-full rounded-xl bg-violet-600 text-white text-xs font-bold py-2 hover:bg-violet-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                {isImportingAll || importSummary.importing>0 ? "Importing..." : "Import all ready (" + importSummary.ready + ")"}
               </button>
             )}
           </div>
@@ -628,7 +639,8 @@ export default function UploadsPage() {
                   {job.status === "ready" && (
                     <button
                       onClick={() => importJobToTurso(job)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:scale-[1.03] transition cursor-pointer shrink-0"
+                      disabled={isImportingAll || jobs.some(j=>j.status==="importing")}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:scale-[1.03] transition cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
                     >
                       <Database className="h-3.5 w-3.5" />
                       Import
@@ -637,7 +649,7 @@ export default function UploadsPage() {
 
                   {job.status === "importing" && (
                     <span className="text-xs font-bold text-violet-700 bg-violet-100 px-3 py-1.5 rounded-full shrink-0">
-                      {job.progress}%
+                      Importing {job.progress}%
                     </span>
                   )}
 

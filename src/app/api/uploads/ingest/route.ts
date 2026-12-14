@@ -1,5 +1,5 @@
 ﻿import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   uploadBatches,
@@ -107,15 +107,19 @@ export async function POST(req: Request) {
       }
     }
 
+    // cache existing cost SKUs per request (avoid repeated full-table scans per chunk)
+    let knownCostSkus: Set<string> | null = null;
     const ensureSkusInCostSheet = async (skuNames: string[]) => {
       const unique = Array.from(new Set(skuNames.map((s) => String(s || "").trim()).filter(Boolean)));
       if (unique.length === 0) return;
-      const existing = await db
-        .select({ sku: skuCosts.sku })
-        .from(skuCosts)
-        .where(eq(skuCosts.accountId, accountId));
-      const existingSet = new Set(existing.map((e) => normSku(e.sku)));
-      const missing = unique.filter((s) => !existingSet.has(normSku(s)));
+      if (!knownCostSkus) {
+        const existing = await db
+          .select({ sku: skuCosts.sku })
+          .from(skuCosts)
+          .where(eq(skuCosts.accountId, accountId));
+        knownCostSkus = new Set(existing.map((e) => normSku(e.sku)));
+      }
+      const missing = unique.filter((s) => !knownCostSkus!.has(normSku(s)));
       if (missing.length === 0) return;
       const now = new Date();
       const rowsToInsert = missing.map((sku) => ({
@@ -134,24 +138,59 @@ export async function POST(req: Request) {
         actualWeightGrams: 500,
         updatedAt: now,
       }));
-      for (let i = 0; i < rowsToInsert.length; i += 80) {
-        await db.insert(skuCosts).values(rowsToInsert.slice(i, i + 80)).onConflictDoNothing();
+      for (let i = 0; i < rowsToInsert.length; i += 30) {
+        await db.insert(skuCosts).values(rowsToInsert.slice(i, i + 30)).onConflictDoNothing();
       }
+      for (const m of missing) knownCostSkus.add(normSku(m));
     };
 
     // Phase 1: source-priority merge. Payments/sales report is money-truth for amounts; Orders is truth for status/dispatch identity.
     const upsertOrders = async (incoming: NormalizedOrder[], source: "orders" | "payments_sales") => {
       const st = emptyStats();
       if (incoming.length === 0) return st;
-      const existingRows = await db.select().from(orders).where(eq(orders.accountId, accountId));
+
+      // Dedupe inside this chunk first (keeps DB work small and prevents self-conflicts)
+      const byId = new Map<string, NormalizedOrder>();
+      for (const raw of incoming) {
+        const orderItemId = normId(raw.orderItemId);
+        if (!orderItemId) { st.skippedDuplicate++; continue; }
+        const o = { ...raw, orderItemId, sku: String(raw.sku || "").trim() };
+        const prev = byId.get(orderItemId);
+        if (!prev) { byId.set(orderItemId, o); continue; }
+        // merge within-chunk: prefer money-bearing record for payments, prefer statusful for orders
+        const prevHasMoney = (prev.grossSales || 0) > 0 || Math.abs(prev.returnSales || 0) > 0;
+        const nextHasMoney = (o.grossSales || 0) > 0 || Math.abs(o.returnSales || 0) > 0;
+        const pickNext = source === "payments_sales" ? (nextHasMoney || !prevHasMoney) : (!prev.sku && !!o.sku);
+        byId.set(orderItemId, {
+          ...prev,
+          ...o,
+          sku: prev.sku || o.sku,
+          orderDate: prev.orderDate || o.orderDate,
+          grossSales: (source === "payments_sales" ? (pickNext ? o.grossSales : prev.grossSales) : (prevHasMoney ? prev.grossSales : o.grossSales)),
+          returnSales: (source === "payments_sales" ? (pickNext ? o.returnSales : prev.returnSales) : (Math.abs(prev.returnSales) > 0 ? prev.returnSales : o.returnSales)),
+          status: (source === "orders" ? (o.status || prev.status) : (prev.status || o.status)),
+          fulfilmentSource: prev.fulfilmentSource || o.fulfilmentSource,
+          state: prev.state || o.state,
+          pincode: prev.pincode || o.pincode,
+        });
+        st.skippedDuplicate++; // collapsed duplicate inside same chunk
+      }
+      const uniqueIncoming = Array.from(byId.values());
+      const ids = uniqueIncoming.map((o) => o.orderItemId);
+
+      // Fetch ONLY matching existing rows (indexed) instead of the whole account table
+      const existingRows: (typeof orders.$inferSelect)[] = [];
+      for (let i = 0; i < ids.length; i += 80) {
+        const slice = ids.slice(i, i + 80);
+        const rows = await db.select().from(orders).where(and(eq(orders.accountId, accountId), inArray(orders.orderItemId, slice)));
+        existingRows.push(...rows);
+      }
       const existingMap = new Map(existingRows.map((r) => [normId(r.orderItemId), r]));
 
       const toInsert: (typeof orders.$inferInsert)[] = [];
       const toUpdate: { id: string; patch: Partial<typeof orders.$inferInsert> }[] = [];
 
-      for (const raw of incoming) {
-        const o = { ...raw, orderItemId: normId(raw.orderItemId), sku: String(raw.sku || "").trim() };
-        if (!o.orderItemId) { st.skippedDuplicate++; continue; }
+      for (const o of uniqueIncoming) {
         const prev = existingMap.get(o.orderItemId);
         if (!prev) {
           const row: typeof orders.$inferInsert = {
@@ -177,25 +216,21 @@ export async function POST(req: Request) {
           existingMap.set(o.orderItemId, row as (typeof existingRows)[number]);
           st.inserted++;
         } else {
-          // conflict detection: same item but materially different identity
           if (prev.sku && o.sku && normSku(prev.sku) !== normSku(o.sku)) {
             st.conflicts++;
-            st.warnings.push(`SKU conflict for ${o.orderItemId}: kept "${prev.sku}", saw "${o.sku}" (${source}).`);
+            if (st.warnings.length < 20) st.warnings.push(`SKU conflict for ${o.orderItemId}: kept "${prev.sku}", saw "${o.sku}" (${source}).`);
           }
           const prevStatus = String(prev.status || "").toUpperCase();
           const nextStatus = String(o.status || "").toUpperCase();
-          // Orders report owns status progression; payments_sales should not downgrade delivered->unknown
           let mergedStatus = prev.status;
           if (source === "orders") {
             if (nextStatus === "RTO" || nextStatus === "CANCELLED" || nextStatus === "RETURNED" || nextStatus === "RETURN") mergedStatus = o.status;
             else if (prevStatus === "READY_TO_SHIP" || !prevStatus) mergedStatus = o.status || prev.status;
             else mergedStatus = prev.status;
           } else {
-            // payments_sales: only set status if missing/placeholder
             if (!prevStatus || prevStatus === "READY_TO_SHIP") mergedStatus = o.status || prev.status;
           }
 
-          // Payments/sales is money source of truth for gross/return/offer; Orders fills only when missing
           const moneyFromPayments = source === "payments_sales";
           const prevHasMoney = (prev.grossSales || 0) > 0 || Math.abs(prev.returnSales || 0) > 0;
           const nextHasMoney = (o.grossSales || 0) > 0 || Math.abs(o.returnSales || 0) > 0;
@@ -220,52 +255,59 @@ export async function POST(req: Request) {
         }
       }
 
-      for (let i = 0; i < toInsert.length; i += 80) {
-        await db.insert(orders).values(toInsert.slice(i, i + 80)).onConflictDoNothing();
+      for (let i = 0; i < toInsert.length; i += 50) {
+        await db.insert(orders).values(toInsert.slice(i, i + 50)).onConflictDoNothing();
       }
-      for (let i = 0; i < toUpdate.length; i += 100) {
-        const slice = toUpdate.slice(i, i + 100);
-        if (slice.length > 0) {
-          await db.batch(
-            slice.map((u) => db.update(orders).set(u.patch).where(eq(orders.id, u.id))) as unknown as Parameters<typeof db.batch>[0]
-          );
+      for (let i = 0; i < toUpdate.length; i += 40) {
+        const slice = toUpdate.slice(i, i + 40);
+        for (const u of slice) {
+          await db.update(orders).set(u.patch).where(eq(orders.id, u.id));
         }
       }
-      await ensureSkusInCostSheet(incoming.map((o) => o.sku));
+      await ensureSkusInCostSheet(uniqueIncoming.map((o) => o.sku));
       return st;
     };
 
     const insertUniqueSettlements = async (incoming: NormalizedSettlement[]) => {
       const st = emptyStats();
       if (incoming.length === 0) return st;
-      const existingRows = await db
-        .select({
-          orderItemId: settlements.orderItemId,
-          settlementDate: settlements.settlementDate,
-          settlementValue: settlements.settlementValue,
-          claimPayment: settlements.claimPayment,
-          marketplaceFee: settlements.marketplaceFee,
-          shippingFee: settlements.shippingFee,
-          tcs: settlements.tcs,
-          tds: settlements.tds,
-        })
-        .from(settlements)
-        .where(eq(settlements.accountId, accountId));
+      const normalizedAll = incoming
+        .map((s) => ({ ...s, orderItemId: normId(s.orderItemId) }))
+        .filter((s) => s.orderItemId);
+      if (normalizedAll.length === 0) { st.skippedDuplicate = incoming.length; return st; }
+
+      // fetch only candidate rows by orderItemId (indexed) instead of scanning whole account
+      const ids = Array.from(new Set(normalizedAll.map((s) => s.orderItemId)));
+      const existingRows: any[] = [];
+      for (let i = 0; i < ids.length; i += 80) {
+        const slice = ids.slice(i, i + 80);
+        const rows = await db
+          .select({
+            orderItemId: settlements.orderItemId,
+            settlementDate: settlements.settlementDate,
+            settlementValue: settlements.settlementValue,
+            claimPayment: settlements.claimPayment,
+            marketplaceFee: settlements.marketplaceFee,
+            shippingFee: settlements.shippingFee,
+            tcs: settlements.tcs,
+            tds: settlements.tds,
+          })
+          .from(settlements)
+          .where(and(eq(settlements.accountId, accountId), inArray(settlements.orderItemId, slice)));
+        existingRows.push(...rows);
+      }
 
       const sigSet = new Set(existingRows.map((r) => settlementSig(r as any)));
       const toInsert: (typeof settlements.$inferInsert)[] = [];
-      for (const s of incoming) {
-        const item = normId(s.orderItemId);
-        if (!item) { st.skippedDuplicate++; continue; }
-        const normalized = { ...s, orderItemId: item };
-        const sig = settlementSig(normalized as any);
+      for (const s of normalizedAll) {
+        const sig = settlementSig(s as any);
         if (sigSet.has(sig)) { st.skippedDuplicate++; continue; }
         sigSet.add(sig);
         toInsert.push({
           id: crypto.randomUUID(),
           accountId,
           batchId,
-          orderItemId: item,
+          orderItemId: s.orderItemId,
           orderId: s.orderId,
           settlementDate: s.settlementDate,
           settlementValue: s.settlementValue,
@@ -284,8 +326,8 @@ export async function POST(req: Request) {
         });
         st.inserted++;
       }
-      for (let i = 0; i < toInsert.length; i += 80) {
-        await db.insert(settlements).values(toInsert.slice(i, i + 80)).onConflictDoNothing();
+      for (let i = 0; i < toInsert.length; i += 40) {
+        await db.insert(settlements).values(toInsert.slice(i, i + 40)).onConflictDoNothing();
       }
       return st;
     };
@@ -323,12 +365,25 @@ export async function POST(req: Request) {
 
     if (uploadType === "ads" && Array.isArray(body.ads)) {
       const incomingAds = body.ads as NormalizedAd[];
-      const existingAds = await db
-        .select({ reportType: adsReports.reportType, campaignName: adsReports.campaignName, sku: adsReports.sku, reportDate: adsReports.reportDate, adSpend: adsReports.adSpend })
-        .from(adsReports)
-        .where(eq(adsReports.accountId, accountId));
+      // scope existing check to this account but only for relevant dates to keep it fast
+      const dates = Array.from(new Set(incomingAds.map(a=>a.reportDate).filter(Boolean) as string[]));
+      let existingAds: any[] = [];
+      if (dates.length > 0) {
+        for (let i=0;i<dates.length;i+=60) {
+          const slice = dates.slice(i,i+60);
+          const rows = await db
+            .select({ reportType: adsReports.reportType, campaignName: adsReports.campaignName, sku: adsReports.sku, reportDate: adsReports.reportDate, adSpend: adsReports.adSpend })
+            .from(adsReports)
+            .where(and(eq(adsReports.accountId, accountId), inArray(adsReports.reportDate, slice)));
+          existingAds.push(...rows);
+        }
+      } else {
+        existingAds = await db
+          .select({ reportType: adsReports.reportType, campaignName: adsReports.campaignName, sku: adsReports.sku, reportDate: adsReports.reportDate, adSpend: adsReports.adSpend })
+          .from(adsReports)
+          .where(eq(adsReports.accountId, accountId));
+      }
       const adSigSet = new Set(existingAds.map((a) => adSig(a as any)));
-      // overlap guard: same sku+date+spend with different campaign/name means likely same data different granularity/export
       const skuDateSpend = new Set(existingAds.filter(a=>a.sku && a.reportDate).map(a => `${normSku(a.sku!)}|${a.reportDate}|${moneyKey(a.adSpend)}`));
 
       const list: (typeof adsReports.$inferInsert)[] = [];
@@ -337,9 +392,8 @@ export async function POST(req: Request) {
         if (adSigSet.has(sig)) { chunkStats.skippedDuplicate++; continue; }
         const overlapKey = a.sku && a.reportDate ? `${normSku(a.sku)}|${a.reportDate}|${moneyKey(a.adSpend)}` : null;
         if (overlapKey && skuDateSpend.has(overlapKey)) {
-          // likely duplicate across different campaign naming/granularity
           chunkStats.skippedDuplicate++;
-          chunkStats.warnings.push(`Skipped likely overlapping ad row for SKU ${a.sku} ${a.reportDate} (same spend already imported).`);
+          if (chunkStats.warnings.length < 20) chunkStats.warnings.push(`Skipped likely overlapping ad row for SKU ${a.sku} ${a.reportDate} (same spend already imported).`);
           adSigSet.add(sig);
           continue;
         }
@@ -363,8 +417,8 @@ export async function POST(req: Request) {
         });
         chunkStats.inserted++;
       }
-      for (let i = 0; i < list.length; i += 80) {
-        await db.insert(adsReports).values(list.slice(i, i + 80)).onConflictDoNothing();
+      for (let i = 0; i < list.length; i += 50) {
+        await db.insert(adsReports).values(list.slice(i, i + 50)).onConflictDoNothing();
       }
       await ensureSkusInCostSheet(incomingAds.map(a => a.sku || "").filter(Boolean) as string[]);
     }

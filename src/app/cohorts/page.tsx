@@ -207,8 +207,7 @@ export default function CohortsPage() {
           </div>
           <p className="text-xs text-slate-600 leading-relaxed">
             When you select <strong>October 2026</strong>, it pulls{" "}
-            <strong>100% of orders placed in October</strong> and automatically
-            attaches their Flipkart payouts—even if COD or Return settlements
+            <strong>100% of orders placed in October</strong> and automatically attaches their Flipkart payouts - even if COD or Return settlements
             arrived in <strong>November, December, or January</strong>.
           </p>
         </HoverCard>
