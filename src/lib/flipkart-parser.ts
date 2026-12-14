@@ -22,7 +22,13 @@ export interface NormalizedSettlement {
   orderItemId: string;
   orderId: string | null;
   settlementDate: string | null;
-  settlementValue: number;
+  settlementValue: number; // final bank settlement value for this row (cash)
+  saleAmount: number;
+  refundAmount: number; // negative in source; stored as signed (usually <=0)
+  totalOfferAmount: number;
+  myShare: number; // seller share of discount (usually <=0)
+  customerAddons: number;
+  offerAdjustments: number;
   marketplaceFee: number;
   commissionFee: number;
   fixedFee: number;
@@ -32,7 +38,7 @@ export interface NormalizedSettlement {
   gstOnFees: number;
   tcs: number;
   tds: number;
-  claimPayment: number;
+  claimPayment: number; // SPF/protection fund component (already included in settlementValue)
   chargedWeightGrams: number | null;
 }
 
@@ -54,6 +60,9 @@ export interface NormalizedCost {
   productName: string | null;
   productCost: number;
   packagingCost: number;
+  freightIn?: number;
+  labourCost?: number;
+  otherCost?: number;
   sellingGstPct: number;
   purchaseGstPct: number;
   packagingGstPct: number;
@@ -61,6 +70,18 @@ export interface NormalizedCost {
   returnLossPct: number;
   rtoPackagingLoss: number;
   actualWeightGrams: number | null;
+  validFrom?: string | null;
+  validTo?: string | null;
+}
+
+// Ad GST: prefer an explicit GST/tax column from the ads file; fall back to 18%.
+const AD_GST_FALLBACK_PCT = 18;
+function adGstFromRow(r: Record<string, unknown>, spend: number): number {
+  const explicit = num(pick(r, ["gst amount", "ad gst", "gst on ads", "tax amount", "service tax"]));
+  if (explicit > 0) return explicit;
+  const pct = num(pick(r, ["gst %", "gst percent", "tax %", "tax percent"]));
+  const appliedPct = pct > 0 ? pct : AD_GST_FALLBACK_PCT;
+  return spend * (appliedPct / 100);
 }
 
 function num(val: unknown): number {
@@ -488,6 +509,12 @@ export function parseWorkbookForUpload(
               pick(r, ["invoice date", "settlement date", "payment date"])
             ),
             settlementValue: num(pick(r, ["invoice amount", "settlement value"])),
+            saleAmount: Math.max(0, num(pick(r, ["invoice amount", "sale amount"]))),
+            refundAmount: 0,
+            totalOfferAmount: num(pick(r, ["total discount", "total offer amount", "offer amount"])),
+            myShare: num(pick(r, ["seller share", "my share", "your share"])),
+            customerAddons: num(pick(r, ["customer add ons amount", "customer addons amount", "customer add-on amount", "customer add on amount"])),
+            offerAdjustments: num(pick(r, ["offer adjustments", "offer adjustment"])),
             marketplaceFee: 0,
             commissionFee: 0,
             fixedFee: 0,
@@ -566,15 +593,20 @@ export function parseWorkbookForUpload(
         ]);
 
         if (skuVal || orderIdVal) {
+          const eventText = eventType || "";
+          const statusText = eventText;
+          const isReturnRequested = /return requested|return request|return approved|open return|return in transit|pickup pending/i.test(statusText);
           salesOrders.push({
             orderId: orderIdVal,
             orderItemId,
             sku: skuVal,
             orderDate: normalizeDate(orderDateRaw ?? settleDateRaw),
-            status: eventType.includes("cancel")
+            status: eventText.includes("cancel")
               ? "CANCELLED"
-              : eventType.includes("rto")
+              : eventText.includes("rto")
               ? "RTO"
+              : isReturnRequested
+              ? "RETURN_REQUESTED"
               : isReturn
               ? "RETURNED"
               : "DELIVERED",
@@ -619,6 +651,13 @@ export function parseWorkbookForUpload(
               : Math.round(chargedWeightNum)
             : null;
 
+        const saleAmount = Math.max(0, invoiceAmt);
+        const refundAmount = refundAmt > 0 ? -Math.abs(refundAmt) : (isReturn && !hasBankSettle ? -Math.abs(invoiceAmt || rawSettleNum) : 0);
+        const totalOfferAmount = num(pick(r, ["total discount", "total offer amount", "offer amount"]));
+        const myShare = num(pick(r, ["seller share", "my share", "your share"]));
+        const customerAddons = num(pick(r, ["customer add ons amount", "customer addons amount", "customer add-on amount", "customer add on amount"]));
+        const offerAdjustments = num(pick(r, ["offer adjustments", "offer adjustment"]));
+
         settlements.push({
           orderItemId,
           orderId: orderIdVal || null,
@@ -628,6 +667,12 @@ export function parseWorkbookForUpload(
             : isReturn
             ? -Math.abs(rawSettleNum)
             : rawSettleNum,
+          saleAmount,
+          refundAmount,
+          totalOfferAmount,
+          myShare,
+          customerAddons,
+          offerAdjustments,
           marketplaceFee: computedMpFee,
           commissionFee,
           fixedFee,
@@ -694,7 +739,7 @@ export function parseWorkbookForUpload(
               num(pick(r, ["direct units"])) + num(pick(r, ["indirect units"])),
             adSpend: spend,
             adRevenue: directRev + indirectRev,
-            adGstCredit: spend * 0.18,
+            adGstCredit: adGstFromRow(r, spend),
           };
         } else {
           const spend = num(pick(r, ["ad spend", "spend"]));
@@ -710,7 +755,7 @@ export function parseWorkbookForUpload(
               num(pick(r, ["indirect units sold"])),
             adSpend: spend,
             adRevenue: num(pick(r, ["total revenue", "revenue"])),
-            adGstCredit: spend * 0.18,
+            adGstCredit: adGstFromRow(r, spend),
           };
         }
       })
@@ -739,6 +784,9 @@ export function parseWorkbookForUpload(
       productName: str(pick(r, ["product name", "name", "item name"])) || null,
       productCost: num(pick(r, ["product cost", "product cost (rs)", "cogs", "purchase price", "cost price", "landing cost"]) ?? 0),
       packagingCost: num(pick(r, ["packaging cost", "packaging cost (rs)", "packing cost"]) ?? 0),
+      freightIn: num(pick(r, ["freight in", "inward freight", "freight", "shipping in"]) ?? 0),
+      labourCost: num(pick(r, ["labour", "labor", "labour cost", "labor cost"]) ?? 0),
+      otherCost: num(pick(r, ["other cost", "misc cost", "miscellaneous cost"]) ?? 0),
       sellingGstPct: num(pick(r, ["selling gst", "selling gst pct", "selling gst %"]) ?? 0),
       purchaseGstPct: num(pick(r, ["purchase gst", "gst", "purchase gst %", "gst percent", "gst %"]) ?? 0),
       packagingGstPct: num(pick(r, ["packaging gst", "packaging gst percent", "packaging gst %"]) ?? 0),
@@ -752,6 +800,8 @@ export function parseWorkbookForUpload(
         pick(r, ["actual weight", "actual weight (g)", "weight", "weight (g)"]) !== undefined
           ? num(pick(r, ["actual weight", "actual weight (g)", "weight", "weight (g)"]))
           : null,
+      validFrom: normalizeDate(pick(r, ["valid from", "effective from", "cost from"])) || null,
+      validTo: normalizeDate(pick(r, ["valid to", "effective to", "cost to"])) || null,
     }));
 
   return {

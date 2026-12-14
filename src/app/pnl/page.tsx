@@ -25,6 +25,27 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
+interface PnlSummary {
+  netSettlement: number;
+  mpFees: number;
+  tcs: number;
+  tds: number;
+  claimPayment: number;
+  saleAmountSettled: number;
+  totalOfferAmount: number;
+  myShare: number;
+  customerAddons: number;
+  offerAdjustments: number;
+  refundAmountSettled: number;
+  taxesTotal: number;
+  adsCost?: number;
+  cogs?: number;
+  verifiedNetProfit?: number;
+  returnLoss?: number;
+  estimatedOutputGst?: number;
+  estimatedInputGstCredit?: number;
+}
+
 interface OrderDetailItem {
   orderId: string;
   orderItemId: string;
@@ -50,6 +71,13 @@ interface SkuRow {
   ordersSettlement: number;
   claimPayment: number;
   netSettlement: number;
+  saleAmountSettled?: number;
+  refundAmountSettled?: number;
+  totalOfferAmount?: number;
+  myShare?: number;
+  customerAddons?: number;
+  offerAdjustments?: number;
+  taxesTotal?: number;
   adsCost: number;
   adGstCredit: number;
   tcs: number;
@@ -225,6 +253,7 @@ export default function PnlPage() {
   const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
   const [reconciliation, setReconciliation] = useState<ReconciliationRow[]>([]);
   const [profitStatus, setProfitStatus] = useState<ProfitStatus | null>(null);
+  const [pnlSummary, setPnlSummary] = useState<PnlSummary | null>(null);
 
   const loadPnl = useCallback(async () => {
     if (!selectedAccountId) return;
@@ -241,6 +270,7 @@ export default function PnlPage() {
     }
     if (data.hasData) {
       setRows(data.skuRows ?? []);
+      setPnlSummary(data.summary ?? null);
       if (data.adsSummary) setAdsSummary(data.adsSummary);
       setTopCampaigns(data.topCampaigns ?? []);
       setTopAdSkus(data.topAdSkus ?? []);
@@ -250,6 +280,7 @@ export default function PnlPage() {
       setProfitStatus(data.profitStatus ?? null);
     } else {
       setRows([]);
+      setPnlSummary(null);
       setAdsSummary({
         pal: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
         pca: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
@@ -622,6 +653,127 @@ export default function PnlPage() {
         <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
       )}
 
+      {/* Uncosted SKUs quick list */}
+      {hasData && (() => {
+        const uncostedAll = Array.from(
+          new Set(rows.filter((r) => r.cogs === null).map((r) => r.sku))
+        );
+        if (uncostedAll.length === 0) return null;
+        return (
+          <div className="mt-3 glass-panel rounded-2xl px-4 py-3 text-xs">
+            <div className="font-bold text-slate-800">
+              Uncosted SKUs ({uncostedAll.length}) - fill these in the cost sheet for verified profit
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {uncostedAll.slice(0, 20).map((sku) => (
+                <span
+                  key={sku}
+                  className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 font-mono text-[10px] text-amber-800"
+                >
+                  {sku}
+                </span>
+              ))}
+              {uncostedAll.length > 20 && (
+                <span className="text-[10px] text-slate-500">+{uncostedAll.length - 20} more</span>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Settlement formula (Flipkart guide logic) */}
+      {hasData && (
+        <div className="mt-4 glass-panel rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">Bank Settlement Formula (Guide logic)</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">Formula: <span className="font-mono">Sale + Offer + MyShare + Add-ons + MarketplaceFee(-) + Taxes(-) + OfferAdj + SPF + Refund(-) = Bank Net</span></p>
+            </div>
+            <div className="text-[11px] text-slate-500">Bank Net (cash): <span className="font-bold text-slate-800">{formatINR(pnlSummary?.netSettlement ?? totals.netSettlement)}</span></div>
+          </div>
+          <div className="mt-3 grid grid-cols-2 md:grid-cols-5 gap-2 text-[11px]">
+            {(() => {
+              const s = pnlSummary as any;
+              const sale = Number(s?.saleAmountSettled ?? 0);
+              const offer = Number(s?.totalOfferAmount ?? 0);
+              const myShare = Number(s?.myShare ?? 0);
+              const addons = Number(s?.customerAddons ?? 0);
+              const mpFees = Number(s?.mpFees ?? totals.mpFees ?? 0);
+              const taxes = Number(s?.taxesTotal ?? ((s?.gstOnFees ?? 0) - (s?.tcs ?? totals.tcs ?? 0) - (s?.tds ?? totals.tds ?? 0)));
+              const offerAdj = Number(s?.offerAdjustments ?? 0);
+              const spf = Number(s?.claimPayment ?? totals.claimPayment ?? 0);
+              const refund = Number(s?.refundAmountSettled ?? 0);
+              const bank = Number(pnlSummary?.netSettlement ?? totals.netSettlement ?? 0);
+              const explained = sale + offer + myShare + addons - Math.abs(mpFees) - taxes + offerAdj + spf + refund;
+              return [
+                ["Sale Amount", sale, "text-slate-700"],
+                ["Total Offer", offer, "text-slate-700"],
+                ["My Share (seller discount)", myShare, "text-rose-600"],
+                ["Customer Add-ons", addons, "text-slate-700"],
+                ["Marketplace Fee (-)", -Math.abs(mpFees), "text-rose-600"],
+                ["Taxes (-) net of credits", -taxes, "text-rose-600"],
+                ["Offer Adjustments", offerAdj, "text-slate-700"],
+                ["SPF/Protection Fund", spf, "text-emerald-700"],
+                ["Refund (-)", refund, "text-rose-600"],
+                ["Other / not captured", bank - explained, "text-slate-700 font-bold"],
+              ] as const;
+            })().map(([label, value, cls]) => (
+              <div key={String(label)} className="rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2">
+                <div className="text-[10px] font-semibold text-slate-500">{label as string}</div>
+                <div className={"mt-0.5 font-bold " + (cls as string)}>{formatINR(Number(value) || 0)}</div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-[10px] text-slate-400">If components are 0 for older imports, re-import payment files once (new parser captures them). Net Sales is order-value based; Bank Net is cash-settled (timing/add-ons/SPF/fee reversals can make it higher/lower).</p>
+        </div>
+      )}
+
+      {/* P&L ladder (ex-GST estimate, guide logic) */}
+      {hasData && pnlSummary && (
+        <div className="mt-4 glass-panel rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">P&amp;L Ladder (ex-GST estimate)</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">Guide accounting view. Verified cash profit stays the truth above; this ladder shows the ex-GST contribution estimate.</p>
+            </div>
+          </div>
+          <div className="mt-3 space-y-1 text-[11px] max-w-xl">
+            {(() => {
+              const s = pnlSummary as any;
+              const gross = Number(s?.grossSales ?? totals.grossSales ?? 0);
+              const returns = -Math.abs(Number(s?.returnSales ?? totals.returnSales ?? 0));
+              const netIncl = gross + returns;
+              const estOutGst = Number(s?.estimatedOutputGst ?? 0);
+              const netExGst = netIncl - estOutGst;
+              const offers = Number(s?.totalOfferAmount ?? 0) + Number(s?.myShare ?? 0) + Number(s?.claimPayment ?? 0);
+              const fees = -Math.abs(Number(s?.mpFees ?? totals.mpFees ?? 0));
+              const ads = -Math.abs(Number(s?.adsCost ?? totals.adsCost ?? 0));
+              const cogs = -Math.abs(Number(s?.cogs ?? totals.cogs ?? 0));
+              const contribution = netExGst + offers + fees + ads + cogs;
+              const rows2: [string, number, string?][] = [
+                ["Gross sales (incl GST)", gross],
+                ["Returns / refunds", returns],
+                ["Net sales (incl GST)", netIncl, "font-semibold"],
+                ["Est. GST inside selling price (not income)", -estOutGst],
+                ["Net revenue (ex-GST est.)", netExGst, "font-semibold"],
+                ["Flipkart-funded offers (net of your share) + SPF", offers],
+                ["Marketplace fees (ex-GST)", fees],
+                ["Ads (ex-GST)", ads],
+                ["COGS incl. return/RTO loss", cogs],
+                ["Contribution profit (est.)", contribution, "font-bold"],
+              ];
+              return rows2.map(([label, value, cls]) => (
+                <div key={label} className={"flex justify-between border-b border-slate-100 py-1 " + (cls ?? "")}>
+                  <span className="text-slate-600">{label}</span>
+                  <span className={value < 0 ? "text-rose-600" : "text-emerald-700"}>{formatINR(value)}</span>
+                </div>
+              ));
+            })()}
+          </div>
+          <p className="mt-2 text-[10px] text-slate-400">TCS, TDS and GST on fees/ads are credits, not costs, so they are excluded from the ladder (as in the guide). Return Loss % in the cost sheet is the non-resellable share - set it to 0 if returns go back to stock.</p>
+        </div>
+      )}
+
       {/* Profit status + Reconciliation (Phase 2) */}
       {hasData && (profitStatus || reconciliation.length > 0) && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -636,7 +788,10 @@ export default function PnlPage() {
               {profitStatus?.label ?? "Unknown"}
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              <strong>Verified Net Profit</strong> is cash-realized: <span className="font-mono">settlement - ads - COGS</span> (only for SKUs with cost). It does NOT guess missing COGS.
+              <strong>Verified Net Profit</strong> is cash-realized: <span className="font-mono">Bank Net Settlement - Ads - COGS</span> (only for SKUs with cost). It does NOT guess missing COGS.
+            </p>
+            <p className="text-[10px] text-slate-500 mt-1">
+              <strong>Why Net Settlement can be higher than Net Sales:</strong> sales/orders are order-based; bank settlement is cash-based and can include add-ons/SPF, fee reversals, or orders settled in a different month. Use <span className="font-semibold">Order Cohort</span> vs <span className="font-semibold">Settlement Month</span> to compare apples-to-apples.
             </p>
             {profitStatus?.reasons?.length ? (
               <ul className="text-[11px] text-slate-700 list-disc pl-4 space-y-0.5">
@@ -937,8 +1092,18 @@ export default function PnlPage() {
           {/* Top Performing Campaigns & Top Performing Ad SKUs */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <HoverCard className="overflow-hidden">
-              <div className="px-4 py-3 border-b border-white/60 font-bold text-sm text-slate-900">
-                Top Performing Campaigns
+              <div className="px-4 py-3 border-b border-white/60 flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-sm text-slate-900">Top Performing Campaigns</span>
+                {(() => {
+                  const zeroSpend = topCampaigns
+                    .filter((c) => c.spend > 0 && c.revenue <= 0)
+                    .reduce((a, c) => a + c.spend, 0);
+                  return zeroSpend > 0 ? (
+                    <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">
+                      {formatINR(zeroSpend, 0)} spend with zero sales
+                    </span>
+                  ) : null;
+                })()}
               </div>
               <div className="overflow-auto max-h-72">
                 <table className="w-full text-left text-xs">
@@ -950,6 +1115,7 @@ export default function PnlPage() {
                       <th className="px-3 py-2.5 text-right">Spend</th>
                       <th className="px-3 py-2.5 text-right">Revenue</th>
                       <th className="px-3 py-2.5 text-right">ROI</th>
+                      <th className="px-3 py-2.5 text-right">ACoS</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-violet-100/60">
@@ -961,6 +1127,7 @@ export default function PnlPage() {
                         <td className="px-3 py-2 text-right text-amber-700">{formatINR(c.spend, 0)}</td>
                         <td className="px-3 py-2 text-right font-bold text-emerald-600">{formatINR(c.revenue, 0)}</td>
                         <td className="px-3 py-2 text-right font-extrabold">{c.roi.toFixed(2)}x</td>
+                        <td className="px-3 py-2 text-right">{c.revenue > 0 ? ((c.spend / c.revenue) * 100).toFixed(0) + "%" : "-"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1279,9 +1446,9 @@ export default function PnlPage() {
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-violet-100">
-                  <span className="text-slate-600">+ SPF Claim Payment</span>
+                  <span className="text-slate-600">SPF Claim (already included in settlement)</span>
                   <span className="font-bold text-emerald-600">
-                    +{formatINR(inspectRow.claimPayment)}
+                    {formatINR(inspectRow.claimPayment)}
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-violet-100">

@@ -42,6 +42,9 @@ export const skuCosts = sqliteTable(
     productName: text("product_name"),
     productCost: real("product_cost").notNull().default(0),
     packagingCost: real("packaging_cost").notNull().default(0),
+    freightIn: real("freight_in"),
+    labourCost: real("labour_cost"),
+    otherCost: real("other_cost"),
     sellingGstPct: real("selling_gst_pct").notNull().default(18),
     purchaseGstPct: real("purchase_gst_pct").notNull().default(18),
     packagingGstPct: real("packaging_gst_pct").notNull().default(18),
@@ -49,9 +52,30 @@ export const skuCosts = sqliteTable(
     returnLossPct: real("return_loss_pct").notNull().default(0),
     rtoPackagingLoss: real("rto_packaging_loss").notNull().default(0),
     actualWeightGrams: real("actual_weight_grams"),
+    validFrom: text("valid_from"), // YYYY-MM-DD optional
+    validTo: text("valid_to"),     // YYYY-MM-DD optional
     updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
   },
   (table) => [index("idx_sku_costs_acc_sku").on(table.accountId, table.sku)]
+);
+
+export const skuAliases = sqliteTable(
+  "sku_aliases",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    aliasSku: text("alias_sku").notNull(),      // normalized alias seen in reports
+    canonicalSku: text("canonical_sku").notNull(), // normalized canonical SKU/cost-sheet SKU
+    note: text("note"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_sku_alias_account_alias").on(table.accountId, table.aliasSku),
+    index("idx_sku_alias_account_canonical").on(table.accountId, table.canonicalSku),
+  ]
 );
 
 export const orders = sqliteTable(
@@ -100,6 +124,12 @@ export const settlements = sqliteTable(
     orderId: text("order_id"),
     settlementDate: text("settlement_date"), // YYYY-MM-DD
     settlementValue: real("settlement_value").notNull().default(0),
+    saleAmount: real("sale_amount").notNull().default(0),
+    refundAmount: real("refund_amount").notNull().default(0),
+    totalOfferAmount: real("total_offer_amount").notNull().default(0),
+    myShare: real("my_share").notNull().default(0),
+    customerAddons: real("customer_addons").notNull().default(0),
+    offerAdjustments: real("offer_adjustments").notNull().default(0),
     marketplaceFee: real("marketplace_fee").notNull().default(0),
     commissionFee: real("commission_fee").notNull().default(0),
     fixedFee: real("fixed_fee").notNull().default(0),

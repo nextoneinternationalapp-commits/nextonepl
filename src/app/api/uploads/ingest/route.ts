@@ -53,6 +53,8 @@ function moneyKey(n: number) {
   return Number(n || 0).toFixed(2);
 }
 function settlementSig(s: { orderItemId: string; settlementDate?: string | null; settlementValue: number; claimPayment: number; marketplaceFee: number; shippingFee: number; tcs: number; tds: number }) {
+  // Money-critical fields only: identical money events must dedupe even if the
+  // explanatory component columns were added by a newer parser version.
   return [
     normId(s.orderItemId),
     s.settlementDate ?? "",
@@ -129,6 +131,9 @@ export async function POST(req: Request) {
         productName: null,
         productCost: 0,
         packagingCost: 0,
+        freightIn: 0,
+        labourCost: 0,
+        otherCost: 0,
         sellingGstPct: 18,
         purchaseGstPct: 18,
         packagingGstPct: 18,
@@ -136,6 +141,8 @@ export async function POST(req: Request) {
         returnLossPct: 0,
         rtoPackagingLoss: 0,
         actualWeightGrams: 500,
+        validFrom: null,
+        validTo: null,
         updatedAt: now,
       }));
       for (let i = 0; i < rowsToInsert.length; i += 30) {
@@ -283,26 +290,54 @@ export async function POST(req: Request) {
         const slice = ids.slice(i, i + 80);
         const rows = await db
           .select({
+            id: settlements.id,
             orderItemId: settlements.orderItemId,
+            orderId: settlements.orderId,
             settlementDate: settlements.settlementDate,
             settlementValue: settlements.settlementValue,
-            claimPayment: settlements.claimPayment,
+            saleAmount: settlements.saleAmount,
+            refundAmount: settlements.refundAmount,
+            totalOfferAmount: settlements.totalOfferAmount,
+            myShare: settlements.myShare,
+            customerAddons: settlements.customerAddons,
+            offerAdjustments: settlements.offerAdjustments,
             marketplaceFee: settlements.marketplaceFee,
+            commissionFee: settlements.commissionFee,
+            fixedFee: settlements.fixedFee,
+            collectionFee: settlements.collectionFee,
             shippingFee: settlements.shippingFee,
+            reverseShippingFee: settlements.reverseShippingFee,
+            gstOnFees: settlements.gstOnFees,
             tcs: settlements.tcs,
             tds: settlements.tds,
+            claimPayment: settlements.claimPayment,
           })
           .from(settlements)
           .where(and(eq(settlements.accountId, accountId), inArray(settlements.orderItemId, slice)));
         existingRows.push(...rows);
       }
 
-      const sigSet = new Set(existingRows.map((r) => settlementSig(r as any)));
+      const sigMap = new Map(existingRows.map((r) => [settlementSig(r as any), r as any]));
+      const sigSet = new Set(sigMap.keys());
       const toInsert: (typeof settlements.$inferInsert)[] = [];
+      const toEnrich: { id: string; patch: Record<string, number> }[] = [];
       for (const s of normalizedAll) {
         const sig = settlementSig(s as any);
-        if (sigSet.has(sig)) { st.skippedDuplicate++; continue; }
+        const existing = sigMap.get(sig);
+        if (existing) {
+          // Same money event: fill explanatory components if the old row has them empty.
+          const patch: Record<string, number> = {};
+          for (const k of ["saleAmount", "refundAmount", "totalOfferAmount", "myShare", "customerAddons", "offerAdjustments"]) {
+            const oldV = Number(existing[k] ?? 0);
+            const newV = Number((s as any)[k] ?? 0);
+            if (oldV === 0 && newV !== 0) patch[k] = newV;
+          }
+          if (Object.keys(patch).length > 0 && existing.id) toEnrich.push({ id: existing.id, patch });
+          st.skippedDuplicate++;
+          continue;
+        }
         sigSet.add(sig);
+        sigMap.set(sig, s as any);
         toInsert.push({
           id: crypto.randomUUID(),
           accountId,
@@ -311,6 +346,12 @@ export async function POST(req: Request) {
           orderId: s.orderId,
           settlementDate: s.settlementDate,
           settlementValue: s.settlementValue,
+          saleAmount: s.saleAmount ?? 0,
+          refundAmount: s.refundAmount ?? 0,
+          totalOfferAmount: s.totalOfferAmount ?? 0,
+          myShare: s.myShare ?? 0,
+          customerAddons: s.customerAddons ?? 0,
+          offerAdjustments: s.offerAdjustments ?? 0,
           marketplaceFee: s.marketplaceFee,
           commissionFee: s.commissionFee,
           fixedFee: s.fixedFee,
@@ -328,6 +369,12 @@ export async function POST(req: Request) {
       }
       for (let i = 0; i < toInsert.length; i += 40) {
         await db.insert(settlements).values(toInsert.slice(i, i + 40)).onConflictDoNothing();
+      }
+      for (let i = 0; i < toEnrich.length; i += 40) {
+        const slice = toEnrich.slice(i, i + 40);
+        await db.batch(
+          slice.map((u) => db.update(settlements).set(u.patch).where(eq(settlements.id, u.id))) as unknown as Parameters<typeof db.batch>[0]
+        );
       }
       return st;
     };

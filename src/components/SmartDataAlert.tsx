@@ -26,6 +26,10 @@ export interface DataDiagnostics {
   uncostedProfitBeforeCogs?: number;
   verifiedNetProfit?: number;
   isProfitIncomplete?: boolean;
+  openReturnRequestedCount?: number;
+  openReturnRequestedValue?: number;
+  aliasCount?: number;
+  settlementExceedsNetSales?: boolean;
   profitAccuracyNotes?: string[];
 }
 
@@ -50,7 +54,10 @@ export function SmartDataAlert({
     diagnostics.isProfitIncomplete ||
     dupMerged > 0 ||
     (diagnostics.orphanSkuAdSpend ?? 0) > 0 ||
-    hasProfitNotes;
+    hasProfitNotes ||
+    (diagnostics.openReturnRequestedCount ?? 0) > 0 ||
+    (diagnostics.aliasCount ?? 0) > 0 ||
+    (diagnostics.settlementExceedsNetSales ?? false);
 
   if (settledOnly && ENABLE_SETTLED_ONLY_UI) {
     return (
@@ -126,6 +133,22 @@ export function SmartDataAlert({
               {diagnostics.uncostedSkuCount ?? 0} SKU(s) have no cost sheet match. For those SKUs, settlement minus ads before COGS is{" "}
               <strong>{formatINR(diagnostics.uncostedProfitBeforeCogs ?? 0, 0)}</strong> (real profit will be lower once COGS is added).{" "}
               Verified net profit shown is based only on costed SKUs ({formatINR(diagnostics.verifiedNetProfit ?? 0, 0)}).
+            </p>
+          )}
+
+          {(diagnostics.openReturnRequestedCount ?? 0) > 0 && (
+            <p className="text-amber-900 leading-relaxed">
+              <strong>{diagnostics.openReturnRequestedCount}</strong> order(s) are return-requested/open (not settled yet); latest month profit may be overstated until refunds settle.
+            </p>
+          )}
+          {(diagnostics.aliasCount ?? 0) > 0 && (
+            <p className="text-slate-700 leading-relaxed">
+              <strong>SKU alias mapping</strong> active for {(diagnostics.aliasCount ?? 0)} alias(es).
+            </p>
+          )}
+          {(diagnostics.settlementExceedsNetSales ?? false) && (
+            <p className="text-slate-700 leading-relaxed">
+              Bank net settlement is higher than net sales. Use Order Cohort vs Settlement Month to compare apples-to-apples.
             </p>
           )}
 

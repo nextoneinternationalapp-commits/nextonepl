@@ -73,6 +73,9 @@ export async function POST(req: Request) {
         productName: raw.productName ? String(raw.productName) : null,
         productCost: Number(raw.productCost ?? 0),
         packagingCost: Number(raw.packagingCost ?? 0),
+        freightIn: Number(raw.freightIn ?? 0),
+        labourCost: Number(raw.labourCost ?? 0),
+        otherCost: Number(raw.otherCost ?? 0),
         sellingGstPct: Number(raw.sellingGstPct ?? 18),
         purchaseGstPct: Number(raw.purchaseGstPct ?? 18),
         packagingGstPct: Number(raw.packagingGstPct ?? 18),
@@ -83,6 +86,8 @@ export async function POST(req: Request) {
           raw.actualWeightGrams !== undefined && raw.actualWeightGrams !== null
             ? Number(raw.actualWeightGrams)
             : null,
+        validFrom: raw.validFrom ? String(raw.validFrom) : null,
+        validTo: raw.validTo ? String(raw.validTo) : null,
         updatedAt: now,
       };
 

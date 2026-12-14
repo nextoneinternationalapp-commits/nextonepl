@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { orders, settlements, skuCosts, adsReports } from "@/db/schema";
+import { orders, settlements, skuCosts, adsReports, skuAliases } from "@/db/schema";
 
 export interface PnlOptions {
   accountId: string;
@@ -128,13 +128,22 @@ function normOrderItemId(val: string | null | undefined): string {
 
 export async function fetchAccountRawData(accountId: string) {
   const db = getDb();
-  const [allRawOrders, allRawSettlements, costRows, allAdRows] = await Promise.all([
+  // Alias table may not exist on an older deployment DB; never break the P&L because of it.
+  const loadAliases = async () => {
+    try {
+      return await db.select().from(skuAliases).where(eq(skuAliases.accountId, accountId));
+    } catch {
+      return [];
+    }
+  };
+  const [allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows] = await Promise.all([
     db.select().from(orders).where(eq(orders.accountId, accountId)),
     db.select().from(settlements).where(eq(settlements.accountId, accountId)),
     db.select().from(skuCosts).where(eq(skuCosts.accountId, accountId)),
     db.select().from(adsReports).where(eq(adsReports.accountId, accountId)),
+    loadAliases(),
   ]);
-  return { allRawOrders, allRawSettlements, costRows, allAdRows };
+  return { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows };
 }
 
 export async function computeAccountPnl(
@@ -147,8 +156,21 @@ export async function computeAccountPnl(
   const platform = opts.platform ?? "all";
   const includeTax = opts.includeTax ?? false;
 
-  const { allRawOrders, allRawSettlements, costRows, allAdRows } =
+  const { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows } =
     opts.preloaded ?? (await fetchAccountRawData(opts.accountId));
+
+  // SKU alias map (normalized alias -> normalized canonical SKU)
+  const aliasMap = new Map<string, string>();
+  for (const a of (aliasRows || []) as any[]) {
+    const from = normSku(a.aliasSku || "");
+    const to = normSku(a.canonicalSku || "");
+    if (from && to) aliasMap.set(from, to);
+  }
+  const resolveSku = (sku: string | null | undefined) => {
+    const n = normSku(sku || "");
+    if (!n) return "";
+    return aliasMap.get(n) || n;
+  };
 
   // Collect all available YYYY-MM months across orders & settlements
   const monthSet = new Set<string>();
@@ -238,7 +260,7 @@ export async function computeAccountPnl(
       const oUpper = o.status.toUpperCase();
       const prevUpper = prev.status.toUpperCase();
       let mergedStatus = prev.status;
-      if (oUpper === "RTO" || oUpper === "CANCELLED" || oUpper === "RETURNED" || oUpper === "RETURN") {
+      if (oUpper === "RTO" || oUpper === "CANCELLED" || oUpper === "RETURNED" || oUpper === "RETURN" || oUpper === "RETURN_REQUESTED") {
         mergedStatus = o.status;
       } else if (chosenGross > 0 && Math.abs(chosenReturn) >= chosenGross && prevUpper === "DELIVERED") {
         mergedStatus = "RETURNED";
@@ -269,6 +291,12 @@ export async function computeAccountPnl(
     string,
     {
       settlementValue: number;
+      saleAmount: number;
+      refundAmount: number;
+      totalOfferAmount: number;
+      myShare: number;
+      customerAddons: number;
+      offerAdjustments: number;
       mpFee: number;
       gstOnFees: number;
       tcs: number;
@@ -284,6 +312,12 @@ export async function computeAccountPnl(
     const sKey = normOrderItemId(s.orderItemId);
     const prev = settleByItem.get(sKey) ?? {
       settlementValue: 0,
+      saleAmount: 0,
+      refundAmount: 0,
+      totalOfferAmount: 0,
+      myShare: 0,
+      customerAddons: 0,
+      offerAdjustments: 0,
       mpFee: 0,
       gstOnFees: 0,
       tcs: 0,
@@ -294,6 +328,12 @@ export async function computeAccountPnl(
       payoutMonths: [],
     };
     prev.settlementValue += s.settlementValue;
+    prev.saleAmount += s.saleAmount || 0;
+    prev.refundAmount += s.refundAmount || 0;
+    prev.totalOfferAmount += s.totalOfferAmount || 0;
+    prev.myShare += s.myShare || 0;
+    prev.customerAddons += s.customerAddons || 0;
+    prev.offerAdjustments += s.offerAdjustments || 0;
     prev.mpFee +=
       s.marketplaceFee ||
       s.commissionFee +
@@ -309,7 +349,7 @@ export async function computeAccountPnl(
     if (s.settlementDate && /^\d{4}-\d{2}/.test(s.settlementDate)) {
       prev.payoutMonths.push({
         month: s.settlementDate.slice(0, 7),
-        amount: s.settlementValue + s.claimPayment,
+        amount: s.settlementValue, // bank settlement value (SPF already included)
       });
     }
     if (s.chargedWeightGrams != null) {
@@ -321,7 +361,38 @@ export async function computeAccountPnl(
     settleByItem.set(sKey, prev);
   }
 
-  const costMap = new Map(costRows.map((c) => [normSku(c.sku), c]));
+  // Cost rows can have multiple entries per SKU (dated cost history via validFrom/validTo).
+  const costBySku = new Map<string, typeof costRows>();
+  for (const c of costRows) {
+    const k = normSku(c.sku);
+    const arr = costBySku.get(k) ?? [];
+    arr.push(c);
+    costBySku.set(k, arr);
+  }
+  const costMap = new Map<string, (typeof costRows)[number]>();
+  for (const [k, arr] of costBySku) {
+    const sorted = [...arr].sort((a, b) =>
+      String(b.validFrom || "").localeCompare(String(a.validFrom || ""))
+    );
+    costMap.set(k, sorted[0] ?? arr[0]);
+  }
+  // ensure aliases point to an existing cost row when canonical exists
+  for (const [from, to] of aliasMap.entries()) {
+    if (!costMap.has(from) && costMap.has(to)) costMap.set(from, costMap.get(to)!);
+  }
+  // Date-aware cost lookup: only changes behavior when a SKU has dated cost rows.
+  const getCostForSkuDate = (sku: string, date: string | null | undefined) => {
+    const arr = costBySku.get(sku);
+    if (!arr || arr.length === 0) return undefined;
+    const d = (date || "").slice(0, 10);
+    if (d && arr.some((x) => x.validFrom || x.validTo)) {
+      const match = arr.find(
+        (x) => (!x.validFrom || x.validFrom <= d) && (!x.validTo || d <= x.validTo)
+      );
+      if (match) return match;
+    }
+    return costMap.get(sku);
+  };
   const skuMap = new Map<string, SkuPnlRow>();
   const overdueOrders: OverdueOrderItem[] = [];
   const weightOvercharges: WeightOverchargeItem[] = [];
@@ -346,9 +417,9 @@ export async function computeAccountPnl(
   const nowMs = Date.now();
 
   for (const o of orderRows) {
-    const skuKey = normSku(o.sku);
+    const skuKey = resolveSku(o.sku);
     const displaySku = o.sku.replace(/^"+|"+$/g, "").replace(/^SKU:\s*/i, "").trim();
-    const rawCost = costMap.get(skuKey);
+    const rawCost = getCostForSkuDate(skuKey, o.orderDate);
     const cost = rawCost && rawCost.productCost > 0 ? rawCost : undefined;
     const itemKey = normOrderItemId(o.orderItemId);
     const settle = settleByItem.get(itemKey);
@@ -409,7 +480,7 @@ export async function computeAccountPnl(
       };
       st.total += o.quantity;
       if (status === "RTO") st.rto += o.quantity;
-      if (status === "RETURNED" || status === "RETURN")
+      if (status === "RETURNED" || status === "RETURN" || status === "RETURN_REQUESTED")
         st.returned += o.quantity;
       stateRtoMap.set(o.state, st);
     }
@@ -451,7 +522,7 @@ export async function computeAccountPnl(
       row.totalDispatched += o.quantity;
       if (status === "DELIVERED") row.deliveredQty += o.quantity;
       else if (status === "RTO") row.rtoQty += o.quantity;
-      else if (status === "RETURNED" || status === "RETURN")
+      else if (status === "RETURNED" || status === "RETURN" || status === "RETURN_REQUESTED")
         row.returnQty += o.quantity;
       else if (status === "REPLACEMENT") row.replacementQty += o.quantity;
     }
@@ -468,13 +539,15 @@ export async function computeAccountPnl(
       status: o.status,
       quantity: o.quantity,
       netSales: orderNetSales,
-      settlement: settle ? settle.settlementValue + settle.claimPayment : 0,
+      settlement: settle ? settle.settlementValue : 0, // bank settlement value
     });
 
     if (settle) {
       row.ordersSettlement += settle.settlementValue;
       row.claimPayment += settle.claimPayment;
-      row.netSettlement += settle.settlementValue + settle.claimPayment;
+      // Bank settlement (Flipkart settlement value) already reflects SPF/protection-fund outcome.
+      // Keep claimPayment as a visible component, but do NOT add it again (would double-count).
+      row.netSettlement += settle.settlementValue;
       row.mpFees += settle.mpFee;
       row.flipkartGstCredit += settle.gstOnFees;
       row.tcs += settle.tcs;
@@ -522,12 +595,17 @@ export async function computeAccountPnl(
           ? cost.productCost / (1 + cost.purchaseGstPct / 100)
           : cost.productCost;
 
+      const extraUnitCost = (Number((cost as any).freightIn || 0) + Number((cost as any).labourCost || 0) + Number((cost as any).otherCost || 0));
+      const landedUnit = baseProduct + cost.packagingCost + extraUnitCost;
       let orderCogs = 0;
       let orderReturnLoss = 0;
       if ((status === "DELIVERED" || status === "REPLACEMENT") && o.grossSales > 0) {
-        orderCogs = (baseProduct + cost.packagingCost) * o.quantity;
-      } else if (status === "RTO" || status === "RETURNED" || status === "RETURN") {
-        orderCogs = (baseProduct * (cost.returnLossPct / 100) + cost.rtoPackagingLoss) * o.quantity;
+        orderCogs = landedUnit * o.quantity;
+      } else if (status === "RTO" || status === "RETURNED" || status === "RETURN" || status === "RETURN_REQUESTED") {
+        // Return/RTO loss: configurable % of product + packaging loss + proportional inbound/other cost by returnLossPct (conservative)
+        const productLoss = baseProduct * (cost.returnLossPct / 100);
+        const extraLoss = extraUnitCost * (cost.returnLossPct / 100);
+        orderCogs = (productLoss + (Number(cost.rtoPackagingLoss || 0)) + extraLoss) * o.quantity;
         orderReturnLoss = orderCogs; // this COGS is the return/RTO loss component
       }
       row.cogs += orderCogs;
@@ -551,7 +629,7 @@ export async function computeAccountPnl(
       const dateKey = (o.orderDate || "").slice(0, 10) || "Unknown";
       const tPrev = trendMap.get(dateKey) ?? { month: dateKey, netSales: 0, netProfit: 0 };
       tPrev.netSales += orderNetSales;
-      tPrev.netProfit += (settle ? settle.settlementValue + settle.claimPayment : 0) - orderCogs;
+      tPrev.netProfit += (settle ? settle.settlementValue : 0) - orderCogs;
       trendMap.set(dateKey, tPrev);
     } else {
       const dateKey = (o.orderDate || "").slice(0, 10) || "Unknown";
@@ -574,7 +652,7 @@ export async function computeAccountPnl(
     totalAccountAds += a.adSpend;
     totalAccountAdsGst += a.adGstCredit;
     if (a.sku) {
-      const adKey = normSku(a.sku);
+      const adKey = resolveSku(a.sku);
       const prev = skuAdsMap.get(adKey) ?? { spend: 0, gst: 0 };
       prev.spend += a.adSpend;
       prev.gst += a.adGstCredit;
@@ -615,8 +693,8 @@ export async function computeAccountPnl(
         ? row.netSales / positiveNetSalesTotal
         : 0;
     if (adsMode === "sku") {
-      const ad = skuAdsMap.get(normSku(row.sku));
-      const counts = skuOrderCounts.get(normSku(row.sku));
+      const ad = skuAdsMap.get(resolveSku(row.sku));
+      const counts = skuOrderCounts.get(resolveSku(row.sku));
       const skuScale = settledOnly
         ? counts && counts.active > 0
           ? Math.min(1, counts.settled / counts.active)
@@ -699,6 +777,13 @@ export async function computeAccountPnl(
       ordersSettlement: 0,
       claimPayment: 0,
       netSettlement: 0,
+      saleAmountSettled: 0,
+      refundAmountSettled: 0,
+      totalOfferAmount: 0,
+      myShare: 0,
+      customerAddons: 0,
+      offerAdjustments: 0,
+      taxesTotal: 0,
       adsCost: 0,
       cogs: 0,
       verifiedNetProfit: 0,
@@ -725,9 +810,52 @@ export async function computeAccountPnl(
     }
   );
 
+  // Add HTML-formula settlement components (from settlement rows mapped to selected orders)
+  // This helps explain: Bank Net = Sale + Offer + MyShare + Add-ons + MPFee(-) + Taxes(-) + OfferAdj + SPF + Refund(-)
+  // Compute components directly from settleByItem for the selected/settled scope
+  const seenItems = new Set<string>();
+  for (const o of orderRows) {
+    const itemKey = normOrderItemId(o.orderItemId);
+    if (seenItems.has(itemKey)) continue;
+    seenItems.add(itemKey);
+    const settle = settleByItem.get(itemKey);
+    if (!settle) continue;
+    // if verifiedCostOnly filter is on, include only costed SKUs
+    if (opts.verifiedCostOnly) {
+      const rawCost = getCostForSkuDate(resolveSku(o.sku), o.orderDate);
+      if (!(rawCost && rawCost.productCost > 0)) continue;
+    }
+    // date/platform filtering already applied by orderRows selection; settlement-mode uses settledItemIdFilter
+    if (dateMode === "settlement" && settledItemIdFilter && !settledItemIdFilter.has(itemKey)) continue;
+    summary.saleAmountSettled += settle.saleAmount || 0;
+    summary.refundAmountSettled += settle.refundAmount || 0; // signed (negative)
+    summary.totalOfferAmount += settle.totalOfferAmount || 0;
+    summary.myShare += settle.myShare || 0;
+    summary.customerAddons += settle.customerAddons || 0;
+    summary.offerAdjustments += settle.offerAdjustments || 0;
+    // Net tax deduction as it affects cash: GST on fees is a deduction, TCS/TDS carry their signed value (credits on refunds).
+    summary.taxesTotal += (settle.gstOnFees || 0) - (settle.tcs || 0) - (settle.tds || 0);
+  }
+
   // Profit clarity: for uncosted SKUs we know settlement+ads but NOT COGS.
   // This is an upper-bound before missing COGS (actual profit will be lower once costs are filled).
   const uncostedProfitBeforeCogs = summary.uncostedSettlement - summary.uncostedAds;
+
+  // Open return requests (accrual risk): delivered/order-side requests not yet settled/refunded.
+  let openReturnRequestedCount = 0;
+  let openReturnRequestedValue = 0;
+  const openReturnSeen = new Set<string>();
+  for (const o of orderRows) {
+    const st = String(o.status || '').toUpperCase();
+    if (st !== 'RETURN_REQUESTED') continue;
+    const itemKey = normOrderItemId(o.orderItemId);
+    if (openReturnSeen.has(itemKey)) continue;
+    const settle = settleByItem.get(itemKey);
+    if (settle) continue; // already settled
+    openReturnSeen.add(itemKey);
+    openReturnRequestedCount += 1;
+    openReturnRequestedValue += Math.max(0, Number(o.grossSales || 0) - Math.abs(Number(o.returnSales || 0)));
+  }
 
   // Ads Summary (PAL vs PCA) + Top Campaigns & Top Ad SKUs
   const campaignMap = new Map<
@@ -781,7 +909,7 @@ export async function computeAccountPnl(
       campaignMap.set(cName, cPrev);
 
       if (a.sku) {
-        const sKey = normSku(a.sku);
+        const sKey = resolveSku(a.sku);
         const sPrev = adSkuTopMap.get(sKey) ?? {
           sku: a.sku,
           views: 0,
@@ -866,7 +994,7 @@ export async function computeAccountPnl(
       row.gstOnFees += settle.gstOnFees;
       row.tcs += settle.tcs;
       row.tds += settle.tds;
-      row.bankNet += settle.settlementValue + settle.claimPayment;
+      row.bankNet += settle.settlementValue; // do not add SPF twice
       row.feeComponentTotal += settle.mpFee + settle.gstOnFees + settle.tcs + settle.tds;
     }
     reconMap.set(month, row);
@@ -886,6 +1014,9 @@ export async function computeAccountPnl(
   if (summary.uncostedSkuCount > 0) profitStatusReasons.push(`${summary.uncostedSkuCount} SKU(s) missing cost (profit understated/unknown for them).`);
   if (pendingOrders > 0) profitStatusReasons.push(`${pendingOrders} order(s) pending settlement.`);
   if (summary.mpFees === 0 && summary.netSettlement > 0) profitStatusReasons.push("Marketplace fee breakup missing in payment report.");
+  if (summary.netSettlement > summary.netSales + 100) profitStatusReasons.push("Bank net settlement is higher than net sales. This can be normal (cash basis / different month settlements / add-ons / SPF / fee reversals), but verify using Order Cohort vs Settlement Month and the settlement formula breakdown.");
+  if (openReturnRequestedCount > 0) profitStatusReasons.push(`${openReturnRequestedCount} order(s) are return-requested/open (not settled yet). Latest month profit may be overstated until refunds settle.`);
+  if (aliasRows && (aliasRows as any[]).length > 0) profitStatusReasons.push(`SKU alias mapping active for ${(aliasRows as any[]).length} alias(es).`);
   if (orphanSkuAds > 0) profitStatusReasons.push(`Rs.${Math.round(orphanSkuAds).toLocaleString("en-IN")} ads could not be SKU-mapped to orders in this view.`);
   const profitStatus: ProfitStatus = {
     level: summary.uncostedSkuCount > 0 ? "partial" : (pendingOrders > 0 ? "pending" : "verified"),
@@ -939,7 +1070,10 @@ export async function computeAccountPnl(
       verifiedNetProfitAfterLoss: summary.verifiedNetProfitAfterLoss,
       verifiedNetProfitAfterGstEstimate: summary.verifiedNetProfitAfterGstEstimate,
       returnLoss: summary.returnLoss,
-      isProfitIncomplete: summary.uncostedSkuCount > 0 || pendingOrders > 0,
+      openReturnRequestedCount,
+      openReturnRequestedValue,
+      aliasCount: (aliasRows || []).length,
+      isProfitIncomplete: summary.uncostedSkuCount > 0 || pendingOrders > 0 || openReturnRequestedCount > 0,
       profitAccuracyNotes: [
         summary.uncostedSkuCount > 0
           ? `${summary.uncostedSkuCount} SKU(s) missing cost: real profit will be lower by their COGS.`

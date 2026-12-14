@@ -40,6 +40,9 @@ export async function POST(req: Request) {
         productName: null,
         productCost: 0,
         packagingCost: 0,
+        freightIn: 0,
+        labourCost: 0,
+        otherCost: 0,
         sellingGstPct: 18,
         purchaseGstPct: 18,
         packagingGstPct: 18,
@@ -47,6 +50,8 @@ export async function POST(req: Request) {
         returnLossPct: 0,
         rtoPackagingLoss: 0,
         actualWeightGrams: 500,
+        validFrom: null,
+        validTo: null,
         updatedAt: now,
       }));
       // Insert in chunks of 200 for SQLite parameter limits

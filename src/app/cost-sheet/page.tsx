@@ -31,12 +31,21 @@ import {
   X,
 } from "lucide-react";
 
+interface AliasItem {
+  aliasSku: string;
+  canonicalSku: string;
+  note: string | null;
+}
+
 interface CostItem {
   id?: string;
   sku: string;
   productName: string;
   productCost: number;
   packagingCost: number;
+  freightIn?: number;
+  labourCost?: number;
+  otherCost?: number;
   sellingGstPct: number;
   purchaseGstPct: number;
   packagingGstPct: number;
@@ -44,6 +53,8 @@ interface CostItem {
   returnLossPct: number;
   rtoPackagingLoss: number;
   actualWeightGrams: number;
+  validFrom?: string | null;
+  validTo?: string | null;
 }
 
 const GST_RATES = [0, 0.25, 1.5, 3, 5, 12, 18, 28];
@@ -57,7 +68,8 @@ function calcTotals(item: CostItem) {
     : item.productCost * (item.purchaseGstPct / 100);
   const pkgTax = item.packagingCost * (item.packagingGstPct / 100);
   const totalTax = prodTax + pkgTax;
-  const totalCost = prodBase + item.packagingCost + totalTax;
+  const extraCost = (item.freightIn ?? 0) + (item.labourCost ?? 0) + (item.otherCost ?? 0);
+  const totalCost = prodBase + item.packagingCost + extraCost + totalTax;
   return { totalTax, totalCost };
 }
 
@@ -65,6 +77,9 @@ export default function CostSheetPage() {
   const router = useRouter();
   const { selectedAccountId, selectedAccount, accounts } = useAccount();
   const [items, setItems] = useState<CostItem[]>([]);
+  const [aliases, setAliases] = useState<AliasItem[]>([]);
+  const [aliasDraft, setAliasDraft] = useState({ aliasSku: "", canonicalSku: "", note: "" });
+  const [extras, setExtras] = useState({ freightIn: "", labourCost: "", otherCost: "" });
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -94,6 +109,72 @@ export default function CostSheetPage() {
     setTimeout(() => setToast(""), 2600);
   };
 
+  const loadAliases = useCallback(async () => {
+    if (!selectedAccountId) return;
+    try {
+      const res = await fetch("/api/sku-aliases?accountId=" + selectedAccountId);
+      if (res.ok) {
+        const data = await res.json();
+        setAliases(data.items ?? []);
+      }
+    } catch {
+      // ignore alias load errors
+    }
+  }, [selectedAccountId]);
+
+  const handleAddAlias = async () => {
+    if (!selectedAccountId || !aliasDraft.aliasSku || !aliasDraft.canonicalSku) return;
+    try {
+      const res = await fetch("/api/sku-aliases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: selectedAccountId,
+          aliasSku: aliasDraft.aliasSku,
+          canonicalSku: aliasDraft.canonicalSku,
+          note: aliasDraft.note || undefined,
+        }),
+      });
+      if (res.ok) {
+        setAliasDraft({ aliasSku: "", canonicalSku: "", note: "" });
+        await loadAliases();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleApplyExtras = () => {
+    const f = extras.freightIn.trim();
+    const l = extras.labourCost.trim();
+    const o = extras.otherCost.trim();
+    if (!f && !l && !o) return;
+    const visible = new Set(filtered.map((i) => i.sku));
+    setItems((prev) =>
+      prev.map((item) =>
+        visible.has(item.sku)
+          ? {
+              ...item,
+              ...(f ? { freightIn: Number(f) } : {}),
+              ...(l ? { labourCost: Number(l) } : {}),
+              ...(o ? { otherCost: Number(o) } : {}),
+            }
+          : item
+      )
+    );
+    showToast("Landed cost extras applied to visible SKUs - click Save to Turso");
+  };
+
+  const handleDeleteAlias = async (aliasSku: string) => {
+    if (!selectedAccountId) return;
+    try {
+      const res = await fetch("/api/sku-aliases?accountId=" + selectedAccountId + "&aliasSku=" + encodeURIComponent(aliasSku), { method: "DELETE" });
+      if (res.ok) await loadAliases();
+    } catch {
+      // ignore
+    }
+  };
+
   const loadItems = useCallback(async () => {
     if (!selectedAccountId) return;
     setLoading(true);
@@ -108,6 +189,9 @@ export default function CostSheetPage() {
             productName: String(r.productName ?? ""),
             productCost: Number(r.productCost ?? 0),
             packagingCost: Number(r.packagingCost ?? 0),
+            freightIn: Number(r.freightIn ?? 0),
+            labourCost: Number(r.labourCost ?? 0),
+            otherCost: Number(r.otherCost ?? 0),
             sellingGstPct: Number(r.sellingGstPct ?? 18),
             purchaseGstPct: Number(r.purchaseGstPct ?? 18),
             packagingGstPct: Number(r.packagingGstPct ?? 18),
@@ -115,6 +199,8 @@ export default function CostSheetPage() {
             returnLossPct: Number(r.returnLossPct ?? 0),
             rtoPackagingLoss: Number(r.rtoPackagingLoss ?? 0),
             actualWeightGrams: Number(r.actualWeightGrams ?? 500),
+            validFrom: r.validFrom ? String(r.validFrom) : null,
+            validTo: r.validTo ? String(r.validTo) : null,
           }))
         );
       }
@@ -126,6 +212,10 @@ export default function CostSheetPage() {
   useEffect(() => {
     loadItems();
   }, [loadItems]);
+
+  useEffect(() => {
+    loadAliases();
+  }, [loadAliases]);
 
   const handleSaveAll = async () => {
     if (!selectedAccountId || items.length === 0) return;
@@ -191,6 +281,9 @@ export default function CostSheetPage() {
           productName: c.productName ?? old?.productName ?? "",
           productCost: c.productCost,
           packagingCost: c.packagingCost,
+          freightIn: c.freightIn ?? 0,
+          labourCost: c.labourCost ?? 0,
+          otherCost: c.otherCost ?? 0,
           sellingGstPct: c.sellingGstPct,
           purchaseGstPct: c.purchaseGstPct,
           packagingGstPct: c.packagingGstPct,
@@ -198,6 +291,8 @@ export default function CostSheetPage() {
           returnLossPct: c.returnLossPct,
           rtoPackagingLoss: c.rtoPackagingLoss,
           actualWeightGrams: c.actualWeightGrams ?? old?.actualWeightGrams ?? 500,
+          validFrom: c.validFrom ?? null,
+          validTo: c.validTo ?? null,
         });
       }
       return Array.from(map.values()).sort((a, b) =>
@@ -645,6 +740,80 @@ export default function CostSheetPage() {
           <span>{uploadingBanner}</span>
         </div>
       )}
+
+      {/* SKU Aliases */}
+      <div className="glass-panel rounded-2xl px-4 py-3 space-y-2 text-xs">
+        <div className="font-extrabold text-slate-900">SKU Aliases</div>
+        <p className="text-slate-500">Map look-alike SKUs from reports to canonical cost-sheet SKUs.</p>
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={aliasDraft.aliasSku}
+            onChange={(e) => setAliasDraft({ ...aliasDraft, aliasSku: e.target.value })}
+            placeholder="Alias SKU"
+            className="rounded-xl border border-slate-200 px-2 py-1 text-xs"
+          />
+          <input
+            value={aliasDraft.canonicalSku}
+            onChange={(e) => setAliasDraft({ ...aliasDraft, canonicalSku: e.target.value })}
+            placeholder="Canonical SKU"
+            className="rounded-xl border border-slate-200 px-2 py-1 text-xs"
+          />
+          <input
+            value={aliasDraft.note}
+            onChange={(e) => setAliasDraft({ ...aliasDraft, note: e.target.value })}
+            placeholder="Note (optional)"
+            className="rounded-xl border border-slate-200 px-2 py-1 text-xs"
+          />
+          <button onClick={handleAddAlias} className="rounded-xl bg-violet-600 text-white px-2 py-1 text-xs font-bold">
+            Add
+          </button>
+          <button onClick={() => loadAliases()} className="rounded-xl bg-white border border-slate-200 px-2 py-1 text-xs font-bold">
+            Refresh
+          </button>
+        </div>
+        {aliases.length > 0 && (
+          <ul className="space-y-1 text-[11px]">
+            {aliases.map((a: AliasItem) => (
+              <li key={a.aliasSku} className="flex items-center justify-between gap-2">
+                <span className="truncate"><span className="font-bold">{a.aliasSku}</span> -&gt; {a.canonicalSku}</span>
+                <button onClick={() => handleDeleteAlias(a.aliasSku)} className="text-rose-600 font-bold">x</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Landed cost extras (freight / labour / other) */}
+      <div className="glass-panel rounded-2xl px-4 py-3 space-y-2 text-xs">
+        <div className="font-extrabold text-slate-900">Landed Cost Extras (optional)</div>
+        <p className="text-slate-500">Add freight-in, labour or other cost per unit for the visible SKUs (used in COGS). Leave blank to keep existing values.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={extras.freightIn}
+            onChange={(e) => setExtras({ ...extras, freightIn: e.target.value })}
+            placeholder="Freight in"
+            className="w-24 rounded-xl border border-slate-200 px-2 py-1 text-xs"
+          />
+          <input
+            value={extras.labourCost}
+            onChange={(e) => setExtras({ ...extras, labourCost: e.target.value })}
+            placeholder="Labour"
+            className="w-24 rounded-xl border border-slate-200 px-2 py-1 text-xs"
+          />
+          <input
+            value={extras.otherCost}
+            onChange={(e) => setExtras({ ...extras, otherCost: e.target.value })}
+            placeholder="Other"
+            className="w-24 rounded-xl border border-slate-200 px-2 py-1 text-xs"
+          />
+          <button
+            onClick={handleApplyExtras}
+            className="rounded-xl bg-violet-600 text-white px-2.5 py-1 text-xs font-bold hover:bg-violet-700"
+          >
+            Apply to visible
+          </button>
+        </div>
+      </div>
 
       {/* Part 1 #3: Pack-Size / Volume Auto-Estimator Suggestions */}
       {volumeSuggestions.length > 0 && (
