@@ -143,6 +143,8 @@ export default function UploadsPage() {
   const handleResetAllBatches = async () => {
     if (!selectedAccountId || batches.length === 0) return;
     const previous = batches;
+    importingIdsRef.current.clear();
+    setIsImportingAll(false);
     setBatches([]);
     setJobs([]);
     const res = await fetch(
@@ -151,6 +153,7 @@ export default function UploadsPage() {
     );
     if (!res.ok) {
       setBatches(previous);
+      await loadBatches().catch(() => {});
     }
   };
 
@@ -213,15 +216,10 @@ export default function UploadsPage() {
   };
 
   const importJobToTurso = async (job: ParsedFileJob) => {
-    if (
-      !selectedAccountId ||
-      job.rowCount === 0 ||
-      job.status === "done" ||
-      job.status === "importing" ||
-      job.status === "duplicate"
-    ) {
-      return;
-    }
+    if (!selectedAccountId || job.rowCount === 0) return;
+    if (job.status === "done" || job.status === "duplicate") return;
+    if (importingIdsRef.current.has(job.id)) return; // hard guard against double-click/re-entry
+    importingIdsRef.current.add(job.id);
     const batchId = crypto.randomUUID();
     // Optimistic: show batch in history immediately while importing
     const optimisticBatch: BatchItem = {
@@ -412,6 +410,8 @@ export default function UploadsPage() {
         )
       );
       await loadBatches().catch(()=>{});
+    } finally {
+      importingIdsRef.current.delete(job.id);
     }
   };
 
@@ -428,18 +428,30 @@ export default function UploadsPage() {
   const [isImportingAll, setIsImportingAll] = useState(false);
   const importJobToTursoRef = useRef(importJobToTurso);
   importJobToTursoRef.current = importJobToTurso;
+  const importingIdsRef = useRef<Set<string>>(new Set());
+
+  const runWithConcurrency = async <T,>(items: T[], limit: number, fn: (item: T) => Promise<void>) => {
+    const queue = [...items];
+    const workers = Array.from({ length: Math.max(1, Math.min(limit, queue.length)) }, async () => {
+      while (queue.length > 0) {
+        const item = queue.shift();
+        if (!item) return;
+        await fn(item);
+      }
+    });
+    await Promise.allSettled(workers);
+  };
 
   const importAllReady = async () => {
     if (isImportingAll) return;
-    const readyJobs = jobs.filter(j=>j.status==='ready');
+    const readyJobs = jobs.filter(j => j.status === "ready" && !importingIdsRef.current.has(j.id));
     if (readyJobs.length === 0) return;
     setIsImportingAll(true);
     try {
-      for (const j of readyJobs) {
-        // sequential to keep UI stable and avoid hammering DB
-        // eslint-disable-next-line no-await-in-loop
+      // Parallel import with safe concurrency (fast, but avoids Turso overload)
+      await runWithConcurrency(readyJobs, 3, async (j) => {
         await importJobToTursoRef.current(j);
-      }
+      });
     } finally {
       setIsImportingAll(false);
     }
@@ -502,8 +514,8 @@ export default function UploadsPage() {
               {refreshingReports ? " Generating/refreshing reports..." : ""}
             </div>
             {importSummary.ready > 0 && (
-              <button onClick={importAllReady} disabled={isImportingAll || importSummary.importing>0} className="mt-2 w-full rounded-xl bg-violet-600 text-white text-xs font-bold py-2 hover:bg-violet-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
-                {isImportingAll || importSummary.importing>0 ? "Importing..." : "Import all ready (" + importSummary.ready + ")"}
+              <button onClick={importAllReady} disabled={isImportingAll} className="mt-2 w-full rounded-xl bg-violet-600 text-white text-xs font-bold py-2 hover:bg-violet-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                {isImportingAll ? "Importing..." : "Import all ready (" + importSummary.ready + ")"}
               </button>
             )}
           </div>
@@ -639,8 +651,7 @@ export default function UploadsPage() {
                   {job.status === "ready" && (
                     <button
                       onClick={() => importJobToTurso(job)}
-                      disabled={isImportingAll || jobs.some(j=>j.status==="importing")}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:scale-[1.03] transition cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:scale-[1.03] transition cursor-pointer shrink-0"
                     >
                       <Database className="h-3.5 w-3.5" />
                       Import
