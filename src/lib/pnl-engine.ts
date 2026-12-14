@@ -711,16 +711,16 @@ export async function computeAccountPnl(
       row.adGstCredit = totalAccountAdsGst * globalSettledRatio * share;
     }
 
+    const taxCredits = Math.abs(row.tcs || 0) + Math.abs(row.tds || 0) + Math.abs(row.flipkartGstCredit || 0);
     row.netPnl =
-      row.cogs !== null ? row.netSettlement - row.adsCost - row.cogs : null;
+      row.cogs !== null
+        ? row.netSettlement + taxCredits - (row.estimatedOutputGst || 0) - row.adsCost - row.cogs
+        : null;
     // Phase 2: after-loss is explicit (return/RTO loss already inside COGS in this model).
     row.netPnlAfterLoss = row.netPnl;
     // Add fee GST credit + ad GST credit into informational input credit estimate.
     row.estimatedInputGstCredit += (row.flipkartGstCredit || 0) + (row.adGstCredit || 0);
-    row.netPnlAfterGstEstimate =
-      row.netPnl !== null
-        ? row.netPnl + row.estimatedInputGstCredit - row.estimatedOutputGst
-        : null;
+    row.netPnlAfterGstEstimate = row.netPnl;
   }
 
   const filteredRows = opts.verifiedCostOnly

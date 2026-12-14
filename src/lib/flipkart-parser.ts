@@ -118,7 +118,7 @@ function normalizeDate(val: unknown): string {
     }
   }
   const s = str(val);
-  if (!s) return new Date().toISOString().slice(0, 10);
+  if (!s) return "";
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   // Handle DD-MM-YYYY or DD/MM/YYYY
   const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
@@ -284,10 +284,15 @@ function sheetToRowsSmart(
   }
 
   let metaDate: string | null = null;
-  if (headerIdx > 0 && matrix[0]?.[0]) {
-    const maybeDate = str(matrix[0][0]);
-    if (/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(maybeDate)) {
-      metaDate = normalizeDate(maybeDate);
+  if (headerIdx > 0) {
+    for (let r = 0; r < headerIdx && !metaDate; r++) {
+      for (const cell of matrix[r] || []) {
+        const maybeDate = str(cell);
+        if (/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(maybeDate)) {
+          metaDate = normalizeDate(maybeDate) || null;
+          if (metaDate) break;
+        }
+      }
     }
   }
 
@@ -478,14 +483,27 @@ export function parseWorkbookForUpload(
   }
 
   if (uploadType === "payments") {
-    // Pick ALL data sheets that have order item id (handles Sales Report + Cash Back Report AND Summary + Orders!)
-    const dataSheets = allSheets.filter(
-      (s) =>
+    // Pick ALL order/settlement data sheets (Orders, Sales Report, Cash Back Report)
+    // Explicitly exclude GST_Details, Storage_Recall, TDS, MP Fee Rebate, Non_Order_SPF, Summary, Help
+    const excludedSheets = [
+      "gst_details",
+      "storage_recall",
+      "tds",
+      "mp fee rebate",
+      "non_order_spf",
+      "summary",
+      "help",
+    ];
+    const dataSheets = allSheets.filter((s) => {
+      const nameLower = s.sheetName.toLowerCase();
+      if (excludedSheets.some((ex) => nameLower.includes(ex))) return false;
+      return (
         s.rows.length > 0 &&
         s.normHeaders.some(
           (h) => h === "order item id" || h.includes("order item id")
         )
-    );
+      );
+    });
 
     const fallbackSheet =
       dataSheets[0] ??
@@ -555,31 +573,32 @@ export function parseWorkbookForUpload(
         const hasBankSettle = settleRaw !== undefined && str(settleRaw) !== "";
         const rawSettleNum = hasBankSettle ? num(settleRaw) : invoiceAmt;
 
-        const refundAmt = Math.abs(num(pick(r, ["refund"])));
+        const refundRaw = num(pick(r, ["refund"]));
+        const refundAmt = Math.abs(refundRaw);
         const isReturn =
           eventType.includes("return") ||
           eventType.includes("cancel") ||
           eventType.includes("rto") ||
-          refundAmt > 0 ||
-          (hasBankSettle && rawSettleNum < 0);
+          refundRaw < 0;
 
         const tcs = num(pick(r, ["total tcs deducted", "tcs", "tcs amount"]));
         const tds = num(pick(r, ["tds amount", "tds"]));
-        const commissionFee = Math.abs(num(pick(r, ["commission fee", "commission"])));
-        const fixedFee = Math.abs(num(pick(r, ["fixed fee"])));
-        const collectionFee = Math.abs(num(pick(r, ["collection fee"])));
-        const shippingCharges = Math.abs(
-          num(pick(r, ["shipping charges", "shipping fee", "forward shipping fee"]))
+        const commissionFee = -num(pick(r, ["commission fee", "commission"]));
+        const fixedFee = -num(pick(r, ["fixed fee"]));
+        const collectionFee = -num(pick(r, ["collection fee"]));
+        const shippingCharges = -num(
+          pick(r, ["shipping charges", "shipping fee", "forward shipping fee"])
         );
-        const reverseShippingFee = Math.abs(
-          num(pick(r, ["reverse shipping fee"]))
+        const reverseShippingFee = -num(
+          pick(r, ["reverse shipping fee"])
         );
-        const explicitMpFee = Math.abs(
-          num(pick(r, ["marketplace fee", "total marketplace fee"]))
+        const explicitMpFee = -num(
+          pick(r, ["marketplace fee", "total marketplace fee"])
         );
         const computedMpFee =
-          explicitMpFee ||
-          commissionFee + fixedFee + collectionFee + shippingCharges + reverseShippingFee;
+          explicitMpFee !== 0
+            ? explicitMpFee
+            : commissionFee + fixedFee + collectionFee + shippingCharges + reverseShippingFee;
 
         const skuVal = cleanSku(pick(r, ["sku", "seller sku", "sku id"]));
         const orderIdVal = str(pick(r, ["order id"]));
@@ -603,7 +622,7 @@ export function parseWorkbookForUpload(
             orderDate: normalizeDate(orderDateRaw ?? settleDateRaw),
             status: eventText.includes("cancel")
               ? "CANCELLED"
-              : eventText.includes("rto")
+              : eventText.includes("rto") || eventText.includes("logistics return")
               ? "RTO"
               : isReturnRequested
               ? "RETURN_REQUESTED"
@@ -651,8 +670,8 @@ export function parseWorkbookForUpload(
               : Math.round(chargedWeightNum)
             : null;
 
-        const saleAmount = Math.max(0, invoiceAmt);
-        const refundAmount = refundAmt > 0 ? -Math.abs(refundAmt) : (isReturn && !hasBankSettle ? -Math.abs(invoiceAmt || rawSettleNum) : 0);
+        const saleAmount = invoiceAmt;
+        const refundAmount = refundRaw < 0 ? refundRaw : (refundAmt > 0 ? -refundAmt : (isReturn && !hasBankSettle ? -Math.abs(invoiceAmt || rawSettleNum) : 0));
         const totalOfferAmount = num(pick(r, ["total discount", "total offer amount", "offer amount"]));
         const myShare = num(pick(r, ["seller share", "my share", "your share"]));
         const customerAddons = num(pick(r, ["customer add ons amount", "customer addons amount", "customer add-on amount", "customer add on amount"]));
@@ -679,14 +698,10 @@ export function parseWorkbookForUpload(
           collectionFee,
           shippingFee: shippingCharges,
           reverseShippingFee,
-          gstOnFees: Math.abs(
-            num(pick(r, ["gst on mp fees", "taxes", "gst on marketplace fees"]))
-          ),
+          gstOnFees: -num(pick(r, ["gst on mp fees", "taxes", "gst on marketplace fees"])),
           tcs,
           tds,
-          claimPayment: Math.abs(
-            num(pick(r, ["spf claim", "claim payment", "protection fund"]))
-          ),
+          claimPayment: num(pick(r, ["spf claim", "claim payment", "protection fund"])),
           chargedWeightGrams,
         });
       }

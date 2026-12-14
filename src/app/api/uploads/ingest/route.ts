@@ -52,13 +52,14 @@ function normSku(v: unknown) {
 function moneyKey(n: number) {
   return Number(n || 0).toFixed(2);
 }
-function settlementSig(s: { orderItemId: string; settlementDate?: string | null; settlementValue: number; claimPayment: number; marketplaceFee: number; shippingFee: number; tcs: number; tds: number }) {
-  // Money-critical fields only: identical money events must dedupe even if the
-  // explanatory component columns were added by a newer parser version.
+function settlementSig(s: { orderItemId: string; settlementDate?: string | null; settlementValue: number; saleAmount?: number | null; refundAmount?: number | null; totalOfferAmount?: number | null; claimPayment: number; marketplaceFee: number; shippingFee: number; tcs: number; tds: number }) {
   return [
     normId(s.orderItemId),
     s.settlementDate ?? "",
     moneyKey(s.settlementValue),
+    moneyKey(s.saleAmount ?? 0),
+    moneyKey(s.refundAmount ?? 0),
+    moneyKey(s.totalOfferAmount ?? 0),
     moneyKey(s.claimPayment),
     moneyKey(s.marketplaceFee),
     moneyKey(s.shippingFee),
@@ -140,7 +141,7 @@ export async function POST(req: Request) {
         isCostWithGst: false,
         returnLossPct: 0,
         rtoPackagingLoss: 0,
-        actualWeightGrams: 500,
+        actualWeightGrams: null,
         validFrom: null,
         validTo: null,
         updatedAt: now,
@@ -239,9 +240,8 @@ export async function POST(req: Request) {
           }
 
           const moneyFromPayments = source === "payments_sales";
-          const prevHasMoney = (prev.grossSales || 0) > 0 || Math.abs(prev.returnSales || 0) > 0;
-          const nextHasMoney = (o.grossSales || 0) > 0 || Math.abs(o.returnSales || 0) > 0;
-          const useNextMoney = moneyFromPayments ? nextHasMoney : (!prevHasMoney && nextHasMoney);
+          const nextGross = o.grossSales || 0;
+          const nextReturn = o.returnSales || 0;
 
           toUpdate.push({
             id: prev.id,
@@ -249,8 +249,8 @@ export async function POST(req: Request) {
               sku: prev.sku || o.sku,
               orderDate: prev.orderDate || o.orderDate,
               status: mergedStatus,
-              grossSales: useNextMoney ? o.grossSales : prev.grossSales,
-              returnSales: useNextMoney ? o.returnSales : (Math.abs(o.returnSales) > 0 && Math.abs(prev.returnSales) === 0 ? o.returnSales : prev.returnSales),
+              grossSales: nextGross > 0 ? nextGross : prev.grossSales,
+              returnSales: Math.abs(nextReturn) > 0 ? nextReturn : prev.returnSales,
               offerAmount: moneyFromPayments ? Math.max(prev.offerAmount, o.offerAmount) : (prev.offerAmount || o.offerAmount),
               sellerOfferShare: moneyFromPayments ? Math.max(prev.sellerOfferShare, o.sellerOfferShare) : (prev.sellerOfferShare || o.sellerOfferShare),
               fulfilmentSource: prev.fulfilmentSource || o.fulfilmentSource,

@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Trash2,
   Database,
+  Loader2,
 } from "lucide-react";
 import { FadeIn, HoverCard } from "@/components/MotionPrimitives";
 import { useAccount } from "@/components/AccountContext";
@@ -86,7 +87,7 @@ interface BatchItem {
   metaJson?: string | null;
 }
 
-const CHUNK_SIZE = 400;
+const CHUNK_SIZE = 600;
 
 async function postChunkWithRetry(payload: Record<string, unknown>, retries = 2) {
   let lastErr = "Chunk upload failed";
@@ -168,8 +169,10 @@ export default function UploadsPage() {
   };
 
   const handleFiles = async (files: FileList | null) => {
-    if (!files) return;
+    if (!files || files.length === 0) return;
+    setParsingFilesCount(files.length);
     const newJobs: ParsedFileJob[] = [];
+    try {
 
     for (const file of Array.from(files)) {
       const buffer = await file.arrayBuffer();
@@ -213,6 +216,9 @@ export default function UploadsPage() {
     }
 
     setJobs((prev) => [...newJobs, ...prev]);
+    } finally {
+      setParsingFilesCount(0);
+    }
   };
 
   const importJobToTurso = async (job: ParsedFileJob) => {
@@ -426,6 +432,7 @@ export default function UploadsPage() {
   }, [jobs]);
 
   const [isImportingAll, setIsImportingAll] = useState(false);
+  const [parsingFilesCount, setParsingFilesCount] = useState(0);
   const importJobToTursoRef = useRef(importJobToTurso);
   importJobToTursoRef.current = importJobToTurso;
   const importingIdsRef = useRef<Set<string>>(new Set());
@@ -449,7 +456,7 @@ export default function UploadsPage() {
     setIsImportingAll(true);
     try {
       // Dynamic worker pool: imports ALL ready files automatically (no extra clicks).
-      // 4 parallel workers = fast but safe for Turso/browser.
+      // 3 parallel workers = fast but safe for Turso/browser.
       const worker = async () => {
         while (true) {
           const next = jobsRef.current.find((j) => j.status === "ready" && !importingIdsRef.current.has(j.id));
@@ -457,7 +464,7 @@ export default function UploadsPage() {
           await importJobToTursoRef.current(next);
         }
       };
-      const limit = 4;
+      const limit = 3;
       await Promise.allSettled(Array.from({ length: limit }, () => worker()));
     } finally {
       setIsImportingAll(false);
@@ -634,6 +641,14 @@ export default function UploadsPage() {
               />
             </label>
           </HoverCard>
+          {parsingFilesCount > 0 && (
+            <div className="mt-3 flex items-center gap-3 rounded-xl border border-violet-200 bg-violet-50/90 px-4 py-3 text-xs font-semibold text-violet-800 shadow-sm">
+              <Loader2 className="h-4 w-4 animate-spin text-violet-600 shrink-0" />
+              <span>
+                Reading &amp; parsing {parsingFilesCount} selected file{parsingFilesCount > 1 ? "s" : ""}... Preparing rows for Turso import.
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Right 5 Cols: Live Queue + Optimistic Turso History */}
