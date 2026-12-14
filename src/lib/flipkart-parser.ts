@@ -166,11 +166,11 @@ function pick(normRow: Record<string, unknown>, aliases: string[]): unknown {
       return normRow[na];
     }
   }
-  // Substring fallback (e.g. "final invoice amount price after discount..." or "total marketplace fee")
+  // Substring/fuzzy fallback for Flipkart header variations (e.g. "SKU Id", "Order Item Id ", "Product Cost (Rs)")
   const keys = Object.keys(normRow);
   for (const a of aliases) {
     const na = normKey(a);
-    if (na.length < 4) continue;
+    if (na.length < 3) continue;
     const matchKey = keys.find(
       (k) => (k.includes(na) || na.includes(k)) && str(normRow[k]) !== ""
     );
@@ -733,24 +733,24 @@ export function parseWorkbookForUpload(
     allSheets[0];
 
   const costs: NormalizedCost[] = (best?.normRows ?? [])
-    .filter((r) => cleanSku(pick(r, ["sku", "sku id"])) !== "")
+    .filter((r) => cleanSku(pick(r, ["sku", "sku id", "seller sku"])) !== "")
     .map((r) => ({
-      sku: cleanSku(pick(r, ["sku", "sku id"])),
-      productName: str(pick(r, ["product name"])) || null,
-      productCost: num(pick(r, ["product cost", "cogs"])),
-      packagingCost: num(pick(r, ["packaging cost"]) ?? 0),
-      sellingGstPct: num(pick(r, ["selling gst", "selling gst pct"]) ?? 0),
-      purchaseGstPct: num(pick(r, ["gst", "purchase gst", "gst percent"]) ?? 0),
-      packagingGstPct: num(pick(r, ["packaging gst", "packaging gst percent"]) ?? 0),
+      sku: cleanSku(pick(r, ["sku", "sku id", "seller sku"])),
+      productName: str(pick(r, ["product name", "name", "item name"])) || null,
+      productCost: num(pick(r, ["product cost", "product cost (rs)", "cogs", "purchase price", "cost price", "landing cost"]) ?? 0),
+      packagingCost: num(pick(r, ["packaging cost", "packaging cost (rs)", "packing cost"]) ?? 0),
+      sellingGstPct: num(pick(r, ["selling gst", "selling gst pct", "selling gst %"]) ?? 0),
+      purchaseGstPct: num(pick(r, ["purchase gst", "gst", "purchase gst %", "gst percent", "gst %"]) ?? 0),
+      packagingGstPct: num(pick(r, ["packaging gst", "packaging gst percent", "packaging gst %"]) ?? 0),
       isCostWithGst:
-        ["yes", "true", "1"].includes(
-          str(pick(r, ["is cost with gst", "is product cost with gst"])).toLowerCase()
+        ["yes", "true", "1", "y"].includes(
+          str(pick(r, ["is cost with gst", "is product cost with gst", "cost with gst"])).toLowerCase()
         ),
-      returnLossPct: num(pick(r, ["return loss", "return loss percent"]) ?? 0),
-      rtoPackagingLoss: num(pick(r, ["rto packaging loss"]) ?? 0),
+      returnLossPct: num(pick(r, ["return loss", "return loss percent", "return loss %"]) ?? 0),
+      rtoPackagingLoss: num(pick(r, ["rto packaging loss", "rto loss"]) ?? 0),
       actualWeightGrams:
-        pick(r, ["actual weight"]) !== undefined
-          ? num(pick(r, ["actual weight"]))
+        pick(r, ["actual weight", "actual weight (g)", "weight", "weight (g)"]) !== undefined
+          ? num(pick(r, ["actual weight", "actual weight (g)", "weight", "weight (g)"]))
           : null,
     }));
 

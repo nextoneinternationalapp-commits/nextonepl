@@ -102,7 +102,7 @@ export async function POST(req: Request) {
           duplicate: true,
           batchId: existing[0].id,
           message: `Duplicate file content skipped (already imported as "${existing[0].fileName}").`,
-          stats: { ...emptyStats(), skippedDuplicate: totalRows || 1, warnings: ["Exact same file content was already imported for this account. Skipped to protect data accuracy."] },
+          stats: { ...emptyStats(), skippedDuplicate: totalRows || 1, warnings: ["Exact same file content was already imported for this account. Skipped to protect data accuracy (no data loss)."] },
         });
       }
     }
@@ -392,10 +392,9 @@ export async function POST(req: Request) {
         if (adSigSet.has(sig)) { chunkStats.skippedDuplicate++; continue; }
         const overlapKey = a.sku && a.reportDate ? `${normSku(a.sku)}|${a.reportDate}|${moneyKey(a.adSpend)}` : null;
         if (overlapKey && skuDateSpend.has(overlapKey)) {
-          chunkStats.skippedDuplicate++;
-          if (chunkStats.warnings.length < 20) chunkStats.warnings.push(`Skipped likely overlapping ad row for SKU ${a.sku} ${a.reportDate} (same spend already imported).`);
-          adSigSet.add(sig);
-          continue;
+          // Same SKU+date+spend exists (possibly different campaign/granularity). Do NOT drop data silently.
+          // Keep the row but warn so totals can be reviewed; exact duplicates are already skipped above.
+          if (chunkStats.warnings.length < 20) chunkStats.warnings.push(`Possible overlapping ad row kept for SKU ${a.sku} ${a.reportDate} (same spend seen in another campaign/granularity). Verify ads are not double-uploaded.`);
         }
         adSigSet.add(sig);
         if (overlapKey) skuDateSpend.add(overlapKey);

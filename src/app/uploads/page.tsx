@@ -429,6 +429,8 @@ export default function UploadsPage() {
   const importJobToTursoRef = useRef(importJobToTurso);
   importJobToTursoRef.current = importJobToTurso;
   const importingIdsRef = useRef<Set<string>>(new Set());
+  const jobsRef = useRef<ParsedFileJob[]>([]);
+  jobsRef.current = jobs;
 
   const runWithConcurrency = async <T,>(items: T[], limit: number, fn: (item: T) => Promise<void>) => {
     const queue = [...items];
@@ -444,18 +446,28 @@ export default function UploadsPage() {
 
   const importAllReady = async () => {
     if (isImportingAll) return;
-    const readyJobs = jobs.filter(j => j.status === "ready" && !importingIdsRef.current.has(j.id));
-    if (readyJobs.length === 0) return;
     setIsImportingAll(true);
     try {
-      // Parallel import with safe concurrency (fast, but avoids Turso overload)
-      await runWithConcurrency(readyJobs, 3, async (j) => {
-        await importJobToTursoRef.current(j);
-      });
+      // Dynamic worker pool: imports ALL ready files automatically (no extra clicks).
+      // 4 parallel workers = fast but safe for Turso/browser.
+      const worker = async () => {
+        while (true) {
+          const next = jobsRef.current.find((j) => j.status === "ready" && !importingIdsRef.current.has(j.id));
+          if (!next) return;
+          await importJobToTursoRef.current(next);
+        }
+      };
+      const limit = 4;
+      await Promise.allSettled(Array.from({ length: limit }, () => worker()));
     } finally {
       setIsImportingAll(false);
+      // pick up any files added at the very end
+      const leftover = jobsRef.current.some((j) => j.status === "ready" && !importingIdsRef.current.has(j.id));
+      if (leftover) setTimeout(() => { void importAllReadyRef.current(); }, 0);
     }
   };
+  const importAllReadyRef = useRef(importAllReady);
+  importAllReadyRef.current = importAllReady;
 
   // Phase 3: smart overlap warnings based on uploaded batch metadata
   const smartWarnings = useMemo(() => {
@@ -497,7 +509,7 @@ export default function UploadsPage() {
             Upload Marketplace Reports
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Account: <span className="font-bold text-violet-700">{selectedAccount?.name ?? "Select Account"}</span> - Full-width workspace for rapid 4-file ingestion.
+            Account: <span className="font-bold text-violet-700">{selectedAccount?.name ?? "Select Account"}</span> - Upload Orders/Payments/Ads/Cost Sheet. Cost sheet uses our template headers (SKU, Product Name, Product Cost, Packaging Cost, GST/weight/return-loss).
           </p>
         </div>
         {importSummary.total > 0 && (
@@ -506,16 +518,21 @@ export default function UploadsPage() {
               <span>Upload progress</span>
               <span>{importSummary.done}/{importSummary.total} files | {importSummary.overallProgress}%</span>
             </div>
+            <div className="mt-1 text-[10px] text-slate-500">
+              {importSummary.importing > 0
+                ? `Importing ${importSummary.importing} file(s) now ? ${importSummary.ready} queued (all will import automatically).`
+                : (importSummary.ready > 0 ? `${importSummary.ready} file(s) ready to import.` : "")}
+            </div>
             <div className="mt-2 h-2 rounded-full bg-slate-200/80 overflow-hidden">
               <div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-500 transition-all duration-300" style={{ width: `${importSummary.overallProgress}%` }} />
             </div>
             <div className="mt-1.5 text-[10px] text-slate-500">
-              {importSummary.importing > 0 ? `Importing ${importSummary.importing} file(s) to Turso...` : importSummary.ready > 0 ? `${importSummary.ready} file(s) ready to import.` : importSummary.failed > 0 ? "Some files failed - check errors." : "All files processed."}
-              {refreshingReports ? " Generating/refreshing reports..." : ""}
+              {importSummary.failed > 0 ? "Some files failed - check errors. " : (importSummary.ready === 0 && importSummary.importing === 0 ? "All files processed. " : "")}
+              {refreshingReports ? "Generating/refreshing reports..." : ""}
             </div>
             {importSummary.ready > 0 && (
               <button onClick={importAllReady} disabled={isImportingAll} className="mt-2 w-full rounded-xl bg-violet-600 text-white text-xs font-bold py-2 hover:bg-violet-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
-                {isImportingAll ? "Importing..." : "Import all ready (" + importSummary.ready + ")"}
+                {isImportingAll ? ("Importing... (" + importSummary.ready + " queued)") : ("Import all ready (" + importSummary.ready + ")")}
               </button>
             )}
           </div>
