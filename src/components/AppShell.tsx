@@ -20,6 +20,7 @@ import {
   PanelLeftOpen,
   CalendarRange,
   LogOut,
+  Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
@@ -320,6 +321,26 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 <Plus className="h-3.5 w-3.5" />
                 Add Account
               </button>
+
+              {selectedAccountId && (
+                <button
+                  onClick={async () => {
+                    const accName = accounts.find((a) => a.id === selectedAccountId)?.name || "this account";
+                    if (!window.confirm(`Permanently delete account "${accName}" and ALL its orders, settlements, ads, cost sheets, and upload history from Turso DB? This cannot be undone.`)) return;
+                    try {
+                      const res = await fetch(`/api/accounts?id=${encodeURIComponent(selectedAccountId)}`, { method: "DELETE" });
+                      if (res.ok) {
+                        await refreshAccounts();
+                      }
+                    } catch {}
+                  }}
+                  title="Delete selected account and all its DB data"
+                  className="inline-flex items-center gap-1 rounded-xl bg-rose-50/90 hover:bg-rose-100 border border-rose-200/70 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </button>
+              )}
 
               <div
                 className={cn(

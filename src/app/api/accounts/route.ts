@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { eq, asc } from "drizzle-orm";
 import { getDb } from "@/db";
-import { accounts } from "@/db/schema";
+import { accounts, orders, settlements, adsReports, skuCosts, skuAliases, uploadBatches } from "@/db/schema";
 
 export async function GET() {
   try {
@@ -76,7 +76,15 @@ export async function DELETE(req: Request) {
     }
 
     const db = getDb();
-    await db.delete(accounts).where(eq(accounts.id, id));
+    await db.batch([
+      db.delete(orders).where(eq(orders.accountId, id)),
+      db.delete(settlements).where(eq(settlements.accountId, id)),
+      db.delete(adsReports).where(eq(adsReports.accountId, id)),
+      db.delete(skuCosts).where(eq(skuCosts.accountId, id)),
+      db.delete(skuAliases).where(eq(skuAliases.accountId, id)),
+      db.delete(uploadBatches).where(eq(uploadBatches.accountId, id)),
+      db.delete(accounts).where(eq(accounts.id, id)),
+    ]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(
