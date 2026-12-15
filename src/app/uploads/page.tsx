@@ -87,7 +87,7 @@ interface BatchItem {
   metaJson?: string | null;
 }
 
-const CHUNK_SIZE = 600;
+const CHUNK_SIZE = 800;
 
 async function postChunkWithRetry(payload: Record<string, unknown>, retries = 2) {
   let lastErr = "Chunk upload failed";
@@ -455,22 +455,20 @@ export default function UploadsPage() {
     if (isImportingAll) return;
     setIsImportingAll(true);
     try {
-      // Dynamic worker pool: imports ALL ready files automatically (no extra clicks).
-      // 3 parallel workers = fast but safe for Turso/browser.
-      const worker = async () => {
-        while (true) {
-          const next = jobsRef.current.find((j) => j.status === "ready" && !importingIdsRef.current.has(j.id));
-          if (!next) return;
-          await importJobToTursoRef.current(next);
-        }
-      };
-      const limit = 3;
-      await Promise.allSettled(Array.from({ length: limit }, () => worker()));
+      const queue = jobsRef.current.filter(
+        (j) => j.status === "ready" && !importingIdsRef.current.has(j.id)
+      );
+      if (queue.length > 0) {
+        await runWithConcurrency(queue, 4, async (job) => {
+          await importJobToTursoRef.current(job);
+        });
+      }
     } finally {
       setIsImportingAll(false);
-      // pick up any files added at the very end
-      const leftover = jobsRef.current.some((j) => j.status === "ready" && !importingIdsRef.current.has(j.id));
-      if (leftover) setTimeout(() => { void importAllReadyRef.current(); }, 0);
+      const leftover = jobsRef.current.some(
+        (j) => j.status === "ready" && !importingIdsRef.current.has(j.id)
+      );
+      if (leftover) setTimeout(() => { void importAllReadyRef.current(); }, 50);
     }
   };
   const importAllReadyRef = useRef(importAllReady);

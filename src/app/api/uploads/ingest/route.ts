@@ -473,19 +473,21 @@ export async function POST(req: Request) {
       const now = new Date();
       const incoming = body.costs as NormalizedCost[];
       const existingRows = await db
-        .select({ id: skuCosts.id, sku: skuCosts.sku })
+        .select({ id: skuCosts.id, sku: skuCosts.sku, validFrom: skuCosts.validFrom, validTo: skuCosts.validTo })
         .from(skuCosts)
         .where(eq(skuCosts.accountId, accountId));
-      const existingMap = new Map(existingRows.map((r) => [normSku(r.sku), r.id]));
+      const costKey = (sku: string, vf?: string | null, vt?: string | null) => `${normSku(sku)}|${vf ?? ""}|${vt ?? ""}`;
+      const existingMap = new Map(existingRows.map((r) => [costKey(r.sku, r.validFrom, r.validTo), r.id]));
 
       const toInsert: (typeof skuCosts.$inferInsert)[] = [];
       const toUpdate: { id: string; data: NormalizedCost }[] = [];
       for (const c of incoming) {
-        const existingId = existingMap.get(normSku(c.sku));
+        const k = costKey(c.sku, c.validFrom, c.validTo);
+        const existingId = existingMap.get(k);
         if (existingId) { toUpdate.push({ id: existingId, data: c }); chunkStats.updated++; }
         else {
           toInsert.push({ id: crypto.randomUUID(), accountId, ...c, updatedAt: now });
-          existingMap.set(normSku(c.sku), "pending");
+          existingMap.set(k, "pending");
           chunkStats.inserted++;
         }
       }

@@ -87,6 +87,8 @@ export default function CostSheetPage() {
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
   const [missingOnly, setMissingOnly] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyItems, setHistoryItems] = useState<CostItem[]>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [newSku, setNewSku] = useState("");
@@ -182,27 +184,27 @@ export default function CostSheetPage() {
       const res = await fetch(`/api/cost-sheet?accountId=${selectedAccountId}`);
       if (res.ok) {
         const data = await res.json();
-        setItems(
-          (data.items ?? []).map((r: Record<string, unknown>) => ({
-            id: String(r.id ?? ""),
-            sku: String(r.sku ?? ""),
-            productName: String(r.productName ?? ""),
-            productCost: Number(r.productCost ?? 0),
-            packagingCost: Number(r.packagingCost ?? 0),
-            freightIn: Number(r.freightIn ?? 0),
-            labourCost: Number(r.labourCost ?? 0),
-            otherCost: Number(r.otherCost ?? 0),
-            sellingGstPct: Number(r.sellingGstPct ?? 18),
-            purchaseGstPct: Number(r.purchaseGstPct ?? 18),
-            packagingGstPct: Number(r.packagingGstPct ?? 18),
-            isCostWithGst: Boolean(r.isCostWithGst ?? false),
-            returnLossPct: Number(r.returnLossPct ?? 0),
-            rtoPackagingLoss: Number(r.rtoPackagingLoss ?? 0),
-            actualWeightGrams: Number(r.actualWeightGrams ?? 500),
-            validFrom: r.validFrom ? String(r.validFrom) : null,
-            validTo: r.validTo ? String(r.validTo) : null,
-          }))
-        );
+        const mapRow = (r: Record<string, unknown>): CostItem => ({
+          id: String(r.id ?? ""),
+          sku: String(r.sku ?? ""),
+          productName: String(r.productName ?? ""),
+          productCost: Number(r.productCost ?? 0),
+          packagingCost: Number(r.packagingCost ?? 0),
+          freightIn: Number(r.freightIn ?? 0),
+          labourCost: Number(r.labourCost ?? 0),
+          otherCost: Number(r.otherCost ?? 0),
+          sellingGstPct: Number(r.sellingGstPct ?? 18),
+          purchaseGstPct: Number(r.purchaseGstPct ?? 18),
+          packagingGstPct: Number(r.packagingGstPct ?? 18),
+          isCostWithGst: Boolean(r.isCostWithGst ?? false),
+          returnLossPct: Number(r.returnLossPct ?? 0),
+          rtoPackagingLoss: Number(r.rtoPackagingLoss ?? 0),
+          actualWeightGrams: Number(r.actualWeightGrams ?? 500),
+          validFrom: r.validFrom ? String(r.validFrom) : null,
+          validTo: r.validTo ? String(r.validTo) : null,
+        });
+        setItems((data.items ?? []).map(mapRow));
+        setHistoryItems((data.historyItems ?? data.items ?? []).map(mapRow));
       }
     } finally {
       setLoading(false);
@@ -599,14 +601,15 @@ export default function CostSheetPage() {
     setBulkSelectedPkg("");
   };
   const filtered = useMemo(() => {
-    return items.filter((i) => {
+    const source = showHistory ? historyItems : items;
+    return source.filter((i) => {
       const matchesSearch =
         i.sku.toLowerCase().includes(query.toLowerCase()) ||
         i.productName.toLowerCase().includes(query.toLowerCase());
       if (!matchesSearch) return false;
       return missingOnly ? i.productCost <= 0 : true;
     });
-  }, [items, query, missingOnly]);
+  }, [items, historyItems, showHistory, query, missingOnly]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -904,6 +907,21 @@ export default function CostSheetPage() {
               {missingOnly
                 ? `Showing Missing Only (${missingCount})`
                 : `Missing Cost Only (${missingCount})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              className={cn(
+                "rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer",
+                showHistory
+                  ? "bg-violet-600 text-white"
+                  : "glass-subtle text-violet-800"
+              )}
+            >
+              {showHistory
+                ? `Price History (${historyItems.length})`
+                : `Show Price History (${historyItems.length})`}
             </button>
 
             <span className="text-xs font-semibold text-slate-600 ml-2">

@@ -386,9 +386,12 @@ export async function computeAccountPnl(
     if (!arr || arr.length === 0) return undefined;
     const d = (date || "").slice(0, 10);
     if (d && arr.some((x) => x.validFrom || x.validTo)) {
-      const match = arr.find(
-        (x) => (!x.validFrom || x.validFrom <= d) && (!x.validTo || d <= x.validTo)
-      );
+      // Prefer dated rows over undated fallback rows (undated rows match every date).
+      const inRange = (x: (typeof arr)[number]) =>
+        (!x.validFrom || x.validFrom <= d) && (!x.validTo || d <= x.validTo);
+      const match =
+        arr.find((x) => (x.validFrom || x.validTo) && inRange(x)) ??
+        arr.find((x) => !x.validFrom && !x.validTo);
       if (match) return match;
     }
     return costMap.get(sku);

@@ -27,7 +27,10 @@ export async function GET(req: Request) {
       }
     }
 
-    return NextResponse.json({ items: Array.from(deduped.values()) });
+    return NextResponse.json({
+      items: Array.from(deduped.values()),
+      historyItems: rawItems,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to load cost sheet" },
