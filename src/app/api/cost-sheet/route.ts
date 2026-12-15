@@ -53,11 +53,11 @@ export async function POST(req: Request) {
     const now = new Date();
 
     const existingRows = await db
-      .select({ id: skuCosts.id, sku: skuCosts.sku })
+      .select({ id: skuCosts.id, sku: skuCosts.sku, validFrom: skuCosts.validFrom, validTo: skuCosts.validTo })
       .from(skuCosts)
       .where(eq(skuCosts.accountId, accountId));
     const existingMap = new Map(
-      existingRows.map((r) => [r.sku.toLowerCase(), r.id])
+      existingRows.map((r) => [`${r.sku.toLowerCase()}|${r.validFrom ?? ""}|${r.validTo ?? ""}`, r.id])
     );
 
     const toInsert: (typeof skuCosts.$inferInsert)[] = [];
@@ -91,12 +91,13 @@ export async function POST(req: Request) {
         updatedAt: now,
       };
 
-      const existingId = existingMap.get(sku.toLowerCase());
+      const key = `${sku.toLowerCase()}|${payload.validFrom ?? ""}|${payload.validTo ?? ""}`;
+      const existingId = existingMap.get(key);
       if (existingId) {
         toUpdate.push({ id: existingId, payload });
       } else {
         toInsert.push({ id: crypto.randomUUID(), ...payload });
-        existingMap.set(sku.toLowerCase(), "pending");
+        existingMap.set(key, "pending");
       }
     }
 

@@ -286,9 +286,16 @@ function sheetToRowsSmart(
   let metaDate: string | null = null;
   if (headerIdx > 0) {
     for (let r = 0; r < headerIdx && !metaDate; r++) {
+      const label = str((matrix[r] || [])[0]).toLowerCase();
+      if (label && !label.includes("start")) continue; // use Start Time only
       for (const cell of matrix[r] || []) {
+        if (typeof cell === "number" && cell > 30000 && cell < 80000) {
+          metaDate = normalizeDate(Math.floor(cell)) || null;
+          if (metaDate) break;
+          continue;
+        }
         const maybeDate = str(cell);
-        if (/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(maybeDate)) {
+        if (/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(maybeDate) || /\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(maybeDate)) {
           metaDate = normalizeDate(maybeDate) || null;
           if (metaDate) break;
         }
@@ -802,9 +809,9 @@ export function parseWorkbookForUpload(
       freightIn: num(pick(r, ["freight in", "inward freight", "freight", "shipping in"]) ?? 0),
       labourCost: num(pick(r, ["labour", "labor", "labour cost", "labor cost"]) ?? 0),
       otherCost: num(pick(r, ["other cost", "misc cost", "miscellaneous cost"]) ?? 0),
-      sellingGstPct: num(pick(r, ["selling gst", "selling gst pct", "selling gst %"]) ?? 0),
-      purchaseGstPct: num(pick(r, ["purchase gst", "gst", "purchase gst %", "gst percent", "gst %"]) ?? 0),
-      packagingGstPct: num(pick(r, ["packaging gst", "packaging gst percent", "packaging gst %"]) ?? 0),
+      sellingGstPct: num(pick(r, ["selling gst", "selling gst pct", "selling gst %"]) ?? 18),
+      purchaseGstPct: num(pick(r, ["purchase gst", "gst", "purchase gst %", "gst percent", "gst %"]) ?? 18),
+      packagingGstPct: num(pick(r, ["packaging gst", "packaging gst percent", "packaging gst %"]) ?? 18),
       isCostWithGst:
         ["yes", "true", "1", "y"].includes(
           str(pick(r, ["is cost with gst", "is product cost with gst", "cost with gst"])).toLowerCase()
