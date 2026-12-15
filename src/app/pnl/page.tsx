@@ -435,48 +435,154 @@ export default function PnlPage() {
     },
   ];
 
-  const exportMultiSheetExcel = () => {
-    const wb = XLSX.utils.book_new();
-    const pnlSheet = XLSX.utils.json_to_sheet(
-      filteredRows.map((r) => ({
-        SKU: r.sku,
-        "Product Name": r.productName,
-        Delivered: r.deliveredQty,
-        RTO: r.rtoQty,
-        "Gross Sales (INR)": r.grossSales,
-        "Return Sales (INR)": r.returnSales,
-        "Net Sales (INR)": r.netSales,
-        "Orders Settlement (INR)": r.ordersSettlement,
-        "SPF Claim (INR)": r.claimPayment,
-        "Net Settlement (INR)": r.netSettlement,
-        "Ads Cost (INR)": r.adsCost,
-        "COGS (INR)": r.cogs ?? "Missing",
-        "Net P&L (INR)": r.netPnl ?? "Unverified",
-      }))
-    );
-    XLSX.utils.book_append_sheet(wb, pnlSheet, "SKU P&L");
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportFormat, setExportFormat] = useState<"excel" | "html" | "pdf">("excel");
+  const [exportSkuFilter, setExportSkuFilter] = useState<"all" | "profitable" | "loss" | "costed" | "uncosted">("all");
+  const [exportCols, setExportCols] = useState({
+    units: true,
+    grossReturns: true,
+    netSalesSettlement: true,
+    taxesFees: true,
+    ads: true,
+    cogs: true,
+    netPnl: true,
+  });
 
-    const taxSheet = XLSX.utils.json_to_sheet(
-      filteredRows.map((r) => ({
-        SKU: r.sku,
-        "TCS (INR)": r.tcs,
-        "TDS (INR)": r.tds,
-        "Flipkart Fee GST Credit": r.flipkartGstCredit,
-        "Ads GST Credit": r.adGstCredit,
-      }))
-    );
-    XLSX.utils.book_append_sheet(wb, taxSheet, "GST & Tax Credits");
+  const runExport = () => {
+    const rowsToExport = filteredRows.filter((r) => {
+      if (exportSkuFilter === "profitable") return r.netPnl !== null && r.netPnl > 0;
+      if (exportSkuFilter === "loss") return r.netPnl !== null && r.netPnl < 0;
+      if (exportSkuFilter === "costed") return r.cogs !== null;
+      if (exportSkuFilter === "uncosted") return r.cogs === null;
+      return true;
+    });
 
-    const adsSheet = XLSX.utils.json_to_sheet([
-      { Type: "PAL (Product Ads)", ...adsSummary.pal },
-      { Type: "PCA (Banner Ads)", ...adsSummary.pca },
-    ]);
-    XLSX.utils.book_append_sheet(wb, adsSheet, "Ads Summary");
+    const accName = selectedAccount?.name ?? "Flipkart";
+    const periodLabel = "Filtered_Period";
 
-    XLSX.writeFile(
-      wb,
-      `Nexton_Full_PL_${selectedAccount?.name ?? "Flipkart"}.xlsx`
-    );
+    if (exportFormat === "excel") {
+      const wb = XLSX.utils.book_new();
+      const pnlSheet = XLSX.utils.json_to_sheet(
+        rowsToExport.map((r) => {
+          const obj: Record<string, unknown> = { SKU: r.sku, "Product Name": r.productName };
+          if (exportCols.units) {
+            obj["Delivered"] = r.deliveredQty;
+            obj["RTO"] = r.rtoQty;
+            obj["Returns"] = r.returnQty;
+          }
+          if (exportCols.grossReturns) {
+            obj["Gross Sales (INR)"] = r.grossSales;
+            obj["Return Sales (INR)"] = r.returnSales;
+          }
+          if (exportCols.netSalesSettlement) {
+            obj["Net Sales (INR)"] = r.netSales;
+            obj["Orders Settlement (INR)"] = r.ordersSettlement;
+            obj["SPF Claim (INR)"] = r.claimPayment;
+            obj["Net Settlement (INR)"] = r.netSettlement;
+          }
+          if (exportCols.taxesFees) {
+            obj["TCS (INR)"] = r.tcs;
+            obj["TDS (INR)"] = r.tds;
+            obj["Fee GST Credit (INR)"] = r.flipkartGstCredit;
+            obj["Ads GST Credit (INR)"] = r.adGstCredit;
+          }
+          if (exportCols.ads) obj["Ads Cost (INR)"] = r.adsCost;
+          if (exportCols.cogs) obj["COGS (INR)"] = r.cogs ?? "Missing";
+          if (exportCols.netPnl) {
+            obj["Net P&L (INR)"] = r.netPnl ?? "Unverified";
+            obj["Margin %"] = r.netPnl !== null && r.netSales > 0 ? Number(((r.netPnl / r.netSales) * 100).toFixed(2)) : "-";
+          }
+          return obj;
+        })
+      );
+      XLSX.utils.book_append_sheet(wb, pnlSheet, "SKU P&L");
+      const adsSheet = XLSX.utils.json_to_sheet([
+        { Type: "PAL (Product Ads)", ...adsSummary.pal },
+        { Type: "PCA (Banner Ads)", ...adsSummary.pca },
+      ]);
+      XLSX.utils.book_append_sheet(wb, adsSheet, "Ads Summary");
+      XLSX.writeFile(wb, `Nexton_PL_${accName}_${periodLabel}.xlsx`);
+      setShowExportModal(false);
+      return;
+    }
+
+    const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const fmt = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+    const totNetSales = rowsToExport.reduce((s, r) => s + r.netSales, 0);
+    const totSettle = rowsToExport.reduce((s, r) => s + r.netSettlement, 0);
+    const totAds = rowsToExport.reduce((s, r) => s + r.adsCost, 0);
+    const totCogs = rowsToExport.reduce((s, r) => s + (r.cogs ?? 0), 0);
+    const totPnl = rowsToExport.reduce((s, r) => s + (r.netPnl ?? 0), 0);
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Nexton P&L Report - ${esc(accName)}</title>
+<style>
+  body{font-family:Inter,system-ui,sans-serif;background:#f5f3ff;color:#1e1b4b;margin:0;padding:24px}
+  .wrap{max-width:1200px;margin:0 auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 10px 30px rgba(109,40,217,.08)}
+  h1{margin:0 0 4px;font-size:22px;color:#4c1d95}
+  .meta{font-size:12px;color:#64748b;margin-bottom:16px}
+  .cards{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:18px}
+  .card{background:#faf5ff;border:1px solid #e9d5ff;border-radius:12px;padding:12px}
+  .card .k{font-size:10px;text-transform:uppercase;color:#6b7280;font-weight:700}
+  .card .v{font-size:18px;font-weight:800;margin-top:4px;color:#1e1b4b}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{background:#7c3aed;color:#fff;text-align:left;padding:8px 10px;font-size:11px;white-space:nowrap}
+  td{padding:7px 10px;border-bottom:1px solid #ede9fe;white-space:nowrap}
+  tr:nth-child(even){background:#faf5ff}
+  .pos{color:#059669;font-weight:700} .neg{color:#e11d48;font-weight:700}
+  @media print{body{background:#fff;padding:0}.wrap{box-shadow:none}}
+</style></head><body><div class="wrap">
+  <h1>Nexton P&amp;L Report — ${esc(accName)}</h1>
+  <div class="meta">Period: <b>${esc(periodLabel)}</b> • Filter: <b>${esc(exportSkuFilter)}</b> • SKUs: <b>${rowsToExport.length}</b> • Generated: ${new Date().toLocaleString("en-IN")}</div>
+  <div class="cards">
+    <div class="card"><div class="k">Net Sales</div><div class="v">${fmt(totNetSales)}</div></div>
+    <div class="card"><div class="k">Net Settlement</div><div class="v">${fmt(totSettle)}</div></div>
+    <div class="card"><div class="k">Ads Spend</div><div class="v">${fmt(totAds)}</div></div>
+    <div class="card"><div class="k">COGS</div><div class="v">${fmt(totCogs)}</div></div>
+    <div class="card"><div class="k">Verified Net P&amp;L</div><div class="v ${totPnl >= 0 ? "pos" : "neg"}">${fmt(totPnl)}</div></div>
+  </div>
+  <table><thead><tr>
+    <th>SKU</th><th>Product</th>
+    ${exportCols.units ? "<th>Deliv / RTO / Ret</th>" : ""}
+    ${exportCols.grossReturns ? "<th>Gross</th><th>Returns</th>" : ""}
+    ${exportCols.netSalesSettlement ? "<th>Net Sales</th><th>Settlement</th>" : ""}
+    ${exportCols.taxesFees ? "<th>TCS/TDS/FeeGST</th><th>Ads GST</th>" : ""}
+    ${exportCols.ads ? "<th>Ads</th>" : ""}
+    ${exportCols.cogs ? "<th>COGS</th>" : ""}
+    ${exportCols.netPnl ? "<th>Net P&amp;L</th>" : ""}
+  </tr></thead><tbody>
+  ${rowsToExport.map((r) => `<tr>
+    <td><b>${esc(r.sku)}</b></td><td>${esc(r.productName)}</td>
+    ${exportCols.units ? `<td>${r.deliveredQty} / ${r.rtoQty} / ${r.returnQty}</td>` : ""}
+    ${exportCols.grossReturns ? `<td>${fmt(r.grossSales)}</td><td>${fmt(r.returnSales)}</td>` : ""}
+    ${exportCols.netSalesSettlement ? `<td>${fmt(r.netSales)}</td><td>${fmt(r.netSettlement)}</td>` : ""}
+    ${exportCols.taxesFees ? `<td>${fmt(r.tcs + r.tds + r.flipkartGstCredit)}</td><td>${fmt(r.adGstCredit)}</td>` : ""}
+    ${exportCols.ads ? `<td>${fmt(r.adsCost)}</td>` : ""}
+    ${exportCols.cogs ? `<td>${r.cogs !== null ? fmt(r.cogs) : "Missing"}</td>` : ""}
+    ${exportCols.netPnl ? `<td class="${(r.netPnl ?? 0) >= 0 ? "pos" : "neg"}">${r.netPnl !== null ? fmt(r.netPnl) : "Unverified"}</td>` : ""}
+  </tr>`).join("")}
+  </tbody></table>
+</div></body></html>`;
+
+    if (exportFormat === "html") {
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Nexton_PL_${accName}_${periodLabel}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setShowExportModal(false);
+      return;
+    }
+
+    const w = window.open("", "_blank");
+    if (w) {
+      w.document.write(html);
+      w.document.close();
+      w.focus();
+      setTimeout(() => w.print(), 300);
+    }
+    setShowExportModal(false);
   };
 
   return (
@@ -570,12 +676,83 @@ export default function PnlPage() {
           </button>
 
           <button
-            onClick={exportMultiSheetExcel}
+            onClick={() => setShowExportModal(true)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] px-4 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/20 hover:scale-[1.02] transition cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
-            Export Excel
+            Export Report
           </button>
+          {showExportModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
+              <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl border border-violet-200 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">Export P&amp;L Report</h3>
+                  <button onClick={() => setShowExportModal(false)} className="text-xs font-semibold text-slate-400 hover:text-slate-700 cursor-pointer">Close</button>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-slate-500 mb-1.5">1. Choose Format</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(["excel", "html", "pdf"] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        onClick={() => setExportFormat(fmt)}
+                        className={cn(
+                          "rounded-xl py-2 text-xs font-bold border transition cursor-pointer uppercase",
+                          exportFormat === fmt ? "bg-violet-600 text-white border-violet-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-violet-50"
+                        )}
+                      >
+                        {fmt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-slate-500 mb-1.5">2. SKU Filter</div>
+                  <select
+                    value={exportSkuFilter}
+                    onChange={(e) => setExportSkuFilter(e.target.value as any)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800"
+                  >
+                    <option value="all">All SKUs ({filteredRows.length})</option>
+                    <option value="profitable">Profitable SKUs Only</option>
+                    <option value="loss">Loss-Making SKUs Only</option>
+                    <option value="costed">Costed SKUs Only</option>
+                    <option value="uncosted">Uncosted SKUs Only</option>
+                  </select>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-slate-500 mb-1.5">3. Parameters to Include</div>
+                  <div className="grid grid-cols-2 gap-1.5 text-xs">
+                    {([
+                      ["units", "Units (Deliv/RTO/Ret)"],
+                      ["grossReturns", "Gross & Returns"],
+                      ["netSalesSettlement", "Net Sales & Settlement"],
+                      ["taxesFees", "TCS / TDS / GST"],
+                      ["ads", "Ads Spend"],
+                      ["cogs", "COGS"],
+                      ["netPnl", "Net P&L & Margin"],
+                    ] as const).map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-2 cursor-pointer text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={exportCols[key]}
+                          onChange={(e) => setExportCols((p) => ({ ...p, [key]: e.target.checked }))}
+                          className="accent-violet-600"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  onClick={runExport}
+                  className="w-full rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#8b5cf6] py-2.5 text-xs font-bold text-white shadow-md hover:opacity-95 transition cursor-pointer"
+                >
+                  Download {exportFormat.toUpperCase()} Report
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </FadeIn>
 
