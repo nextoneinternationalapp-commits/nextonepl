@@ -530,9 +530,25 @@ export async function computeAccountPnl(
       else if (status === "REPLACEMENT") row.replacementQty += o.quantity;
     }
 
-    const orderNetSales = o.grossSales - Math.abs(o.returnSales);
-    row.grossSales += o.grossSales;
-    row.returnSales += o.returnSales;
+    // Sales come from what Flipkart actually settled (payment report) wherever a settlement exists.
+    // Orders-report values are used only for items not settled yet (or a pending return with no refund yet).
+    const settledSale = settle ? settle.saleAmount || 0 : 0;
+    const settledRefund = settle ? Math.abs(settle.refundAmount || 0) : 0;
+    const itemGross =
+      dateMode === "settlement"
+        ? settledSale
+        : settledSale > 0
+          ? settledSale
+          : o.grossSales;
+    const itemReturn =
+      dateMode === "settlement"
+        ? settledRefund
+        : settledRefund > 0
+          ? settledRefund
+          : Math.abs(o.returnSales);
+    const orderNetSales = itemGross - itemReturn;
+    row.grossSales += itemGross;
+    row.returnSales += itemReturn;
     row.netSales += orderNetSales;
 
     row.ordersList.push({
