@@ -114,7 +114,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden flex bg-[#f6f4ff] text-slate-900">
+    <div className={cn("relative h-screen w-screen overflow-hidden flex text-slate-900 transition-colors", isAmazon ? "bg-[#f3f5f7]" : "bg-[#f6f4ff]")}>
       {/* Animated Ambient Lavender Mesh Orbs + 3D Crystal Dust */}
       <AmbientMesh3D />
       <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
@@ -129,7 +129,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         transition={{ type: "spring", stiffness: 320, damping: 30 }}
         className="hidden lg:flex flex-col shrink-0 h-screen p-3 z-30"
       >
-        <div className="glass-panel rounded-3xl h-full flex flex-col p-3 overflow-hidden">
+        <div className={cn("rounded-3xl h-full flex flex-col p-3 overflow-hidden transition-colors", isAmazon ? "bg-[#131921] text-white border border-[#232F3E] shadow-xl" : "glass-panel")}>
           {/* Brand + Collapse Toggle (stacks cleanly when collapsed!) */}
           <div
             className={cn(
