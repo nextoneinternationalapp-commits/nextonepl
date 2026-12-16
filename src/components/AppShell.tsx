@@ -42,9 +42,20 @@ const NAV_ITEMS = [
   { href: "/simulator", label: "Price Simulator", icon: Calculator },
 ];
 
+const AMZ_NAV_ITEMS = [
+  { href: "/amazon/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/amazon/uploads", label: "Uploads", icon: UploadCloud },
+  { href: "/amazon/pnl", label: "P&L Analytics", icon: TrendingUp },
+  { href: "/amazon/cost-sheet", label: "Cost Sheet", icon: TableProperties },
+  { href: "/amazon/stuck", label: "Stuck & Warehouse", icon: AlertCircle },
+  { href: "/amazon/unmapped", label: "Unmapped & Audit", icon: Calculator },
+];
+
 function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const isAmazon = pathname.startsWith("/amazon");
+  const activeNav = isAmazon ? AMZ_NAV_ITEMS : NAV_ITEMS;
   const {
     accounts,
     selectedAccountId,
@@ -258,7 +269,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
               <nav className="space-y-1.5">
-                {NAV_ITEMS.map((item) => {
+                {activeNav.map((item) => {
                   const Icon = item.icon;
                   const isActive =
                     item.href === "/"
@@ -298,6 +309,27 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               >
                 <Menu className="h-4 w-4 text-slate-700" />
               </button>
+
+              <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 border border-slate-200 text-xs font-bold">
+                <button
+                  onClick={() => router.push("/")}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg transition cursor-pointer",
+                    !isAmazon ? "bg-violet-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  Flipkart
+                </button>
+                <button
+                  onClick={() => router.push("/amazon/dashboard")}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg transition cursor-pointer",
+                    isAmazon ? "bg-[#232F3E] text-[#FF9900] shadow-xs" : "text-slate-600 hover:text-slate-900"
+                  )}
+                >
+                  Amazon
+                </button>
+              </div>
 
               <div className="flex items-center gap-2 rounded-xl glass-subtle px-3 py-1.5 text-xs font-medium text-slate-700">
                 <Store className="h-3.5 w-3.5 text-violet-600" />

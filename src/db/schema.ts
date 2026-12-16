@@ -173,3 +173,118 @@ export const adsReports = sqliteTable(
   },
   (table) => [index("idx_ads_account_date").on(table.accountId, table.reportDate)]
 );
+
+// ==========================================
+// AMAZON INDIA ISOLATED TABLES (amz_*)
+// ==========================================
+
+export const amzUploadBatches = sqliteTable("amz_upload_batches", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  uploadType: text("upload_type").notNull(),
+  fileName: text("file_name").notNull(),
+  fileHash: text("file_hash"),
+  rowCount: integer("row_count").notNull().default(0),
+  status: text("status").notNull().default("processed"),
+  metaJson: text("meta_json"),
+  uploadedAt: integer("uploaded_at", { mode: "timestamp" }).notNull(),
+});
+
+export const amzOrders = sqliteTable("amz_orders", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  orderId: text("order_id").notNull(),
+  sku: text("sku").notNull(),
+  asin: text("asin"),
+  orderDate: text("order_date"),
+  status: text("status").notNull().default("Shipped"),
+  fulfilmentChannel: text("fulfilment_channel").default("FBA"),
+  quantity: integer("quantity").notNull().default(1),
+  itemPrice: real("item_price").notNull().default(0),
+  state: text("state"),
+  city: text("city"),
+});
+
+export const amzSettlementLines = sqliteTable("amz_settlement_lines", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  settlementId: text("settlement_id").notNull(),
+  depositDate: text("deposit_date"),
+  postedDate: text("posted_date"),
+  transactionType: text("transaction_type"),
+  orderId: text("order_id"),
+  sku: text("sku"),
+  amountType: text("amount_type").notNull(),
+  amountDescription: text("amount_description").notNull(),
+  bucket: text("bucket").notNull(),
+  amount: real("amount").notNull().default(0),
+  quantity: integer("quantity").notNull().default(0),
+});
+
+export const amzReturns = sqliteTable("amz_returns", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  orderId: text("order_id").notNull(),
+  sku: text("sku").notNull(),
+  returnDate: text("return_date"),
+  quantity: integer("quantity").notNull().default(1),
+  reason: text("reason"),
+  status: text("status"),
+});
+
+export const amzAds = sqliteTable("amz_ads", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  reportDate: text("report_date"),
+  campaignName: text("campaign_name"),
+  sku: text("sku"),
+  impressions: integer("impressions").notNull().default(0),
+  clicks: integer("clicks").notNull().default(0),
+  orders: integer("orders").notNull().default(0),
+  adSpend: real("ad_spend").notNull().default(0),
+  adSales: real("ad_sales").notNull().default(0),
+});
+
+export const amzSkuCosts = sqliteTable("amz_sku_costs", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  sku: text("sku").notNull(),
+  asin: text("asin"),
+  productName: text("product_name"),
+  fulfilmentType: text("fulfilment_type").notNull().default("FBA"),
+  productCost: real("product_cost").notNull().default(0),
+  packagingCost: real("packaging_cost").notNull().default(0),
+  freightIn: real("freight_in").notNull().default(0),
+  labourCost: real("labour_cost").notNull().default(0),
+  otherCost: real("other_cost").notNull().default(0),
+  sellingGstPct: real("selling_gst_pct").notNull().default(18),
+  purchaseGstPct: real("purchase_gst_pct").notNull().default(18),
+  packagingGstPct: real("packaging_gst_pct").notNull().default(18),
+  isCostWithGst: integer("is_cost_with_gst", { mode: "boolean" }).notNull().default(false),
+  returnLossPct: real("return_loss_pct").notNull().default(0),
+  rtoPackagingLoss: real("rto_packaging_loss").notNull().default(0),
+  validFrom: text("valid_from"),
+  validTo: text("valid_to"),
+  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+});
+
+export const amzInventoryLedger = sqliteTable("amz_inventory_ledger", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  sku: text("sku").notNull(),
+  asin: text("asin"),
+  fnsku: text("fnsku"),
+  availableQty: integer("available_qty").notNull().default(0),
+  fcTransferQty: integer("fc_transfer_qty").notNull().default(0),
+  fcProcessingQty: integer("fc_processing_qty").notNull().default(0),
+  customerDamagedQty: integer("customer_damaged_qty").notNull().default(0),
+  warehouseDamagedQty: integer("warehouse_damaged_qty").notNull().default(0),
+  unfulfillableQty: integer("unfulfillable_qty").notNull().default(0),
+  storageFeeEst: real("storage_fee_est").notNull().default(0),
+  reimbursedQty: integer("reimbursed_qty").notNull().default(0),
+  reimbursedAmount: real("reimbursed_amount").notNull().default(0),
+  sessions: integer("sessions").notNull().default(0),
+  buyBoxPct: real("buy_box_pct").notNull().default(0),
+  unitSessionPct: real("unit_session_pct").notNull().default(0),
+  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+});
