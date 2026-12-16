@@ -149,11 +149,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   animate={{ opacity: 1, x: 0 }}
                   className="truncate"
                 >
-                  <div className="font-extrabold text-sm tracking-tight text-slate-900">
+                  <div className={cn("font-extrabold text-sm tracking-tight", isAmazon ? "text-white" : "text-slate-900")}>
                     Nexton P&amp;L
                   </div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-violet-600">
-                    Workspace
+                  <div className={cn("text-[10px] font-bold uppercase tracking-wider", isAmazon ? "text-[#FF9900]" : "text-violet-600")}>
+                    {isAmazon ? "Amazon Central" : "Workspace"}
                   </div>
                 </motion.div>
               )}
@@ -161,7 +161,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             <button
               onClick={() => setCollapsed((c) => !c)}
               title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="p-2 rounded-xl bg-violet-50/80 text-violet-700 hover:bg-violet-100 transition cursor-pointer shrink-0"
+              className={cn(
+                "p-2 rounded-xl transition cursor-pointer shrink-0",
+                isAmazon ? "bg-[#232F3E] text-[#FF9900] hover:bg-[#37475A]" : "bg-violet-50/80 text-violet-700 hover:bg-violet-100"
+              )}
             >
               {collapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -215,7 +218,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   <Icon
                     className={cn(
                       "relative z-10 h-4 w-4 shrink-0 transition-transform duration-200 group-hover:scale-110",
-                      isActive ? "text-white" : "text-violet-600"
+                      isActive ? (isAmazon ? "text-[#131921]" : "text-white") : (isAmazon ? "text-[#FF9900]" : "text-violet-600")
                     )}
                   />
                   {!collapsed && (
