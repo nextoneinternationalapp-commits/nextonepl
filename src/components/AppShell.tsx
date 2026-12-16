@@ -22,7 +22,7 @@ import {
   LogOut,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
 import {
   AccountProvider,
@@ -56,6 +56,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const isAmazon = pathname.startsWith("/amazon");
   const activeNav = isAmazon ? AMZ_NAV_ITEMS : NAV_ITEMS;
+  const [switchingPlatform, setSwitchingPlatform] = useState<"flipkart" | "amazon" | null>(null);
+
+  useEffect(() => {
+    setSwitchingPlatform(null);
+  }, [pathname]);
   const {
     accounts,
     selectedAccountId,
@@ -168,10 +173,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
           {/* Nav Links */}
           <nav className="flex-1 space-y-1.5 relative z-0 overflow-y-auto pr-0.5">
-            {NAV_ITEMS.map((item) => {
+            {activeNav.map((item) => {
               const isActive =
-                item.href === "/"
-                  ? pathname === "/"
+                item.href === "/" || item.href === "/amazon/dashboard"
+                  ? pathname === item.href
                   : pathname.startsWith(item.href);
               const Icon = item.icon;
               return (
@@ -183,7 +188,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                     "relative isolate group flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-colors",
                     collapsed && "justify-center px-0",
                     isActive
-                      ? "text-white"
+                      ? isAmazon
+                        ? "text-[#131921]"
+                        : "text-white"
+                      : isAmazon
+                      ? "text-slate-300 hover:text-[#FF9900] hover:bg-[#232F3E]"
                       : "text-slate-600 hover:text-violet-800 hover:bg-violet-50/70"
                   )}
                 >
@@ -195,7 +204,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                         stiffness: 420,
                         damping: 32,
                       }}
-                      className="absolute inset-0 z-0 rounded-2xl bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#8b5cf6] shadow-lg shadow-violet-600/30"
+                      className={cn(
+                        "absolute inset-0 z-0 rounded-2xl shadow-lg",
+                        isAmazon
+                          ? "bg-gradient-to-r from-[#FF9900] to-[#FFB84D] shadow-amber-500/30"
+                          : "bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#8b5cf6] shadow-violet-600/30"
+                      )}
                     />
                   )}
                   <Icon
@@ -310,23 +324,37 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 <Menu className="h-4 w-4 text-slate-700" />
               </button>
 
-              <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 border border-slate-200 text-xs font-bold">
+              <div className="inline-flex items-center rounded-2xl bg-slate-900/5 p-1 border border-slate-200/80 shadow-inner text-xs font-extrabold gap-1">
                 <button
-                  onClick={() => router.push("/")}
+                  onClick={() => {
+                    if (!isAmazon) return;
+                    setSwitchingPlatform("flipkart");
+                    router.push("/");
+                  }}
                   className={cn(
-                    "px-2.5 py-1 rounded-lg transition cursor-pointer",
-                    !isAmazon ? "bg-violet-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all cursor-pointer",
+                    !isAmazon
+                      ? "bg-gradient-to-r from-[#6d28d9] to-[#8b5cf6] text-white shadow-md shadow-violet-500/25"
+                      : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
                   )}
                 >
+                  <span className={cn("h-2 w-2 rounded-full", !isAmazon ? "bg-amber-300" : "bg-violet-400")} />
                   Flipkart
                 </button>
                 <button
-                  onClick={() => router.push("/amazon/dashboard")}
+                  onClick={() => {
+                    if (isAmazon) return;
+                    setSwitchingPlatform("amazon");
+                    router.push("/amazon/dashboard");
+                  }}
                   className={cn(
-                    "px-2.5 py-1 rounded-lg transition cursor-pointer",
-                    isAmazon ? "bg-[#232F3E] text-[#FF9900] shadow-xs" : "text-slate-600 hover:text-slate-900"
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all cursor-pointer",
+                    isAmazon
+                      ? "bg-[#232F3E] text-[#FF9900] shadow-md shadow-slate-900/25 ring-1 ring-[#FF9900]/40"
+                      : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
                   )}
                 >
+                  <span className={cn("h-2 w-2 rounded-full", isAmazon ? "bg-[#FF9900]" : "bg-amber-400")} />
                   Amazon
                 </button>
               </div>
@@ -458,6 +486,45 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      {/* Platform Switch Optimistic Overlay */}
+      <AnimatePresence>
+        {switchingPlatform && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              className={cn(
+                "rounded-2xl px-7 py-5 shadow-2xl border flex items-center gap-4",
+                switchingPlatform === "amazon"
+                  ? "bg-[#232F3E] text-white border-[#FF9900]"
+                  : "bg-white text-slate-900 border-violet-200"
+              )}
+            >
+              <div
+                className={cn(
+                  "h-8 w-8 rounded-full border-3 border-t-transparent animate-spin",
+                  switchingPlatform === "amazon" ? "border-[#FF9900]" : "border-violet-600"
+                )}
+              />
+              <div>
+                <div className="text-sm font-extrabold">
+                  {switchingPlatform === "amazon" ? "Switching to Amazon Seller Central..." : "Switching to Flipkart Workspace..."}
+                </div>
+                <div className={cn("text-xs mt-0.5", switchingPlatform === "amazon" ? "text-slate-300" : "text-slate-500")}>
+                  Loading isolated database &amp; analytics
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Add Account Modal */}
       <AnimatePresence>
