@@ -419,6 +419,34 @@ export async function computeAccountPnl(
   const settledOnly = Boolean(opts.settledOnly);
   const nowMs = Date.now();
 
+  const computeItemSales = (
+    o: { grossSales: number; returnSales: number },
+    settle: ReturnType<typeof settleByItem.get>,
+    mode: "order" | "settlement"
+  ) => {
+    const settledSale = settle ? settle.saleAmount || 0 : 0;
+    const settledRefund = settle ? Math.abs(settle.refundAmount || 0) : 0;
+    const settleOfferAdj = settle
+      ? (settle.totalOfferAmount || 0) +
+        (settle.myShare || 0) +
+        (settle.offerAdjustments || 0) +
+        (settle.customerAddons || 0)
+      : 0;
+    const hasSettledSales =
+      mode === "settlement" ||
+      settledSale !== 0 ||
+      settledRefund !== 0 ||
+      settleOfferAdj !== 0;
+    if (hasSettledSales) {
+      const gross = settledSale + (settleOfferAdj > 0 ? settleOfferAdj : 0);
+      const ret = settledRefund + (settleOfferAdj < 0 ? Math.abs(settleOfferAdj) : 0);
+      return { itemGross: gross, itemReturn: ret, orderNetSales: gross - ret };
+    }
+    const gross = o.grossSales || 0;
+    const ret = Math.abs(o.returnSales || 0);
+    return { itemGross: gross, itemReturn: ret, orderNetSales: gross - ret };
+  };
+
   for (const o of orderRows) {
     const skuKey = resolveSku(o.sku);
     const displaySku = o.sku.replace(/^"+|"+$/g, "").replace(/^SKU:\s*/i, "").trim();
@@ -530,23 +558,9 @@ export async function computeAccountPnl(
       else if (status === "REPLACEMENT") row.replacementQty += o.quantity;
     }
 
-    // Sales come from what Flipkart actually settled (payment report) wherever a settlement exists.
-    // Orders-report values are used only for items not settled yet (or a pending return with no refund yet).
-    const settledSale = settle ? settle.saleAmount || 0 : 0;
-    const settledRefund = settle ? Math.abs(settle.refundAmount || 0) : 0;
-    const itemGross =
-      dateMode === "settlement"
-        ? settledSale
-        : settledSale > 0
-          ? settledSale
-          : o.grossSales;
-    const itemReturn =
-      dateMode === "settlement"
-        ? settledRefund
-        : settledRefund > 0
-          ? settledRefund
-          : Math.abs(o.returnSales);
-    const orderNetSales = itemGross - itemReturn;
+    // Accounted Seller Price: Sale + Refund + Total Offer + My Share + Offer Adj + Customer Add-ons (matches Flipkart P&L Report).
+    // Orders-report values are used only for items not settled yet.
+    const { itemGross, itemReturn, orderNetSales } = computeItemSales(o, settle, dateMode);
     row.grossSales += itemGross;
     row.returnSales += itemReturn;
     row.netSales += orderNetSales;
@@ -630,11 +644,13 @@ export async function computeAccountPnl(
       row.cogs += orderCogs;
       row.returnLoss += orderReturnLoss;
 
-      // Phase 2: GST estimate (informational only). Output GST on net sales (inclusive assumption when selling GST% present).
+      // Output GST on Accounted Net Sales (inclusive rate); negative item net sales reverse prior output GST credit.
       const sellingGstPct = Math.max(0, Number(cost.sellingGstPct || 0));
-      if (orderNetSales > 0 && sellingGstPct > 0) {
-        row.estimatedOutputGst += orderNetSales * (sellingGstPct / (100 + sellingGstPct));
-      }
+      const itemOutGst =
+        orderNetSales !== 0 && sellingGstPct > 0
+          ? orderNetSales * (sellingGstPct / (100 + sellingGstPct))
+          : 0;
+      row.estimatedOutputGst += itemOutGst;
       // Input credit estimate on product+packaging (based on configured purchase/packaging GST%)
       const purchaseGstPct = Math.max(0, Number(cost.purchaseGstPct || 0));
       const packagingGstPct = Math.max(0, Number(cost.packagingGstPct || 0));
@@ -645,10 +661,11 @@ export async function computeAccountPnl(
         row.estimatedInputGstCredit += packagingComponent * (packagingGstPct / (100 + packagingGstPct));
       }
 
+      const itemTaxCredit = settle ? -(settle.tcs || 0) - (settle.tds || 0) + (settle.gstOnFees || 0) : 0;
       const dateKey = (o.orderDate || "").slice(0, 10) || "Unknown";
       const tPrev = trendMap.get(dateKey) ?? { month: dateKey, netSales: 0, netProfit: 0 };
       tPrev.netSales += orderNetSales;
-      tPrev.netProfit += (settle ? settle.settlementValue : 0) - orderCogs;
+      tPrev.netProfit += (settle ? settle.settlementValue : 0) + itemTaxCredit - itemOutGst - orderCogs;
       trendMap.set(dateKey, tPrev);
     } else {
       const dateKey = (o.orderDate || "").slice(0, 10) || "Unknown";
@@ -730,10 +747,11 @@ export async function computeAccountPnl(
       row.adGstCredit = totalAccountAdsGst * globalSettledRatio * share;
     }
 
-    const taxCredits = Math.abs(row.tcs || 0) + Math.abs(row.tds || 0) + Math.abs(row.flipkartGstCredit || 0);
+    row.estimatedOutputGst = Math.max(0, row.estimatedOutputGst);
+    const taxCredits = -(row.tcs || 0) - (row.tds || 0) + (row.flipkartGstCredit || 0);
     row.netPnl =
       row.cogs !== null
-        ? row.netSettlement + taxCredits - (row.estimatedOutputGst || 0) - row.adsCost - row.cogs
+        ? row.netSettlement + taxCredits - row.estimatedOutputGst - row.adsCost - row.cogs
         : null;
     // Phase 2: after-loss is explicit (return/RTO loss already inside COGS in this model).
     row.netPnlAfterLoss = row.netPnl;
@@ -1001,10 +1019,11 @@ export async function computeAccountPnl(
     const status = o.status.toUpperCase();
     const active = status !== "CANCELLED";
     if (active) row.activeOrderCount += 1;
-    row.orderGross += o.grossSales;
-    row.orderReturn += Math.abs(o.returnSales);
-    row.orderNet += (o.grossSales - Math.abs(o.returnSales));
     const settle = settleByItem.get(normOrderItemId(o.orderItemId));
+    const { itemGross: rGross, itemReturn: rRet, orderNetSales: rNet } = computeItemSales(o, settle, dateMode);
+    row.orderGross += rGross;
+    row.orderReturn += rRet;
+    row.orderNet += rNet;
     if (settle) {
       row.settledOrderCount += 1;
       row.settledValue += settle.settlementValue;

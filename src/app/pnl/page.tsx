@@ -922,18 +922,18 @@ export default function PnlPage() {
               const netIncl = gross + returns;
               const estOutGst = Number(s?.estimatedOutputGst ?? 0);
               const netExGst = netIncl - estOutGst;
-              const offers = Number(s?.totalOfferAmount ?? 0) + Number(s?.myShare ?? 0) + Number(s?.claimPayment ?? 0);
+              const spfClaims = Number(s?.claimPayment ?? 0);
               const fees = -Math.abs(Number(s?.mpFees ?? totals.mpFees ?? 0));
               const ads = -Math.abs(Number(s?.adsCost ?? totals.adsCost ?? 0));
               const cogs = -Math.abs(Number(s?.cogs ?? totals.cogs ?? 0));
-              const contribution = netExGst + offers + fees + ads + cogs;
+              const contribution = netExGst + spfClaims + fees + ads + cogs;
               const rows2: [string, number, string?][] = [
-                ["Gross sales (incl GST)", gross],
+                ["Gross accounted sales (incl GST & offers)", gross],
                 ["Returns / refunds", returns],
-                ["Net sales (incl GST)", netIncl, "font-semibold"],
+                ["Accounted net sales (Seller Price, incl GST)", netIncl, "font-semibold"],
                 ["Est. GST inside selling price (not income)", -estOutGst],
                 ["Net revenue (ex-GST est.)", netExGst, "font-semibold"],
-                ["Flipkart-funded offers (net of your share) + SPF", offers],
+                ["SPF claim payouts / rewards", spfClaims],
                 ["Marketplace fees (ex-GST)", fees],
                 ["Ads (ex-GST)", ads],
                 ["COGS incl. return/RTO loss", cogs],
@@ -965,10 +965,10 @@ export default function PnlPage() {
               {profitStatus?.label ?? "Unknown"}
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              <strong>Verified Net Profit</strong> is cash-realized: <span className="font-mono">Bank Net Settlement - Ads - COGS</span> (only for SKUs with cost). It does NOT guess missing COGS.
+              <strong>Verified Net Profit</strong> is ex-GST &amp; tax-credit adjusted: <span className="font-mono">Bank Settlement + TCS + TDS + Fee GST &minus; Output GST &minus; Ads &minus; COGS</span> (only for SKUs with cost).
             </p>
             <p className="text-[10px] text-slate-500 mt-1">
-              <strong>Why Net Settlement can be higher than Net Sales:</strong> sales/orders are order-based; bank settlement is cash-based and can include add-ons/SPF, fee reversals, or orders settled in a different month. Use <span className="font-semibold">Order Cohort</span> vs <span className="font-semibold">Settlement Month</span> to compare apples-to-apples.
+              <strong>Accounted Net Sales:</strong> includes Buyer Cash + Flipkart-funded Offers &minus; Seller Share + Add-ons (matching Flipkart&apos;s Profit &amp; Loss Report). Use <span className="font-semibold">Order Cohort</span> vs <span className="font-semibold">Settlement Month</span> to compare by order month vs bank passbook.
             </p>
             {profitStatus?.reasons?.length ? (
               <ul className="text-[11px] text-slate-700 list-disc pl-4 space-y-0.5">

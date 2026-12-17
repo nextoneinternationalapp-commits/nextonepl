@@ -1,7 +1,26 @@
 import { NextResponse } from "next/server";
 import { eq, asc } from "drizzle-orm";
 import { getDb } from "@/db";
-import { accounts, orders, settlements, adsReports, skuCosts, skuAliases, uploadBatches } from "@/db/schema";
+import {
+  accounts,
+  orders,
+  settlements,
+  adsReports,
+  skuCosts,
+  skuAliases,
+  uploadBatches,
+  fkOfficialPnlBatches,
+  fkOfficialPnlSummaries,
+  fkOfficialPnlSkus,
+  fkOfficialPnlOrders,
+  amzUploadBatches,
+  amzOrders,
+  amzSettlementLines,
+  amzReturns,
+  amzAds,
+  amzSkuCosts,
+  amzInventoryLedger,
+} from "@/db/schema";
 
 export async function GET() {
   try {
@@ -83,6 +102,17 @@ export async function DELETE(req: Request) {
       db.delete(skuCosts).where(eq(skuCosts.accountId, id)),
       db.delete(skuAliases).where(eq(skuAliases.accountId, id)),
       db.delete(uploadBatches).where(eq(uploadBatches.accountId, id)),
+      db.delete(fkOfficialPnlOrders).where(eq(fkOfficialPnlOrders.accountId, id)),
+      db.delete(fkOfficialPnlSkus).where(eq(fkOfficialPnlSkus.accountId, id)),
+      db.delete(fkOfficialPnlSummaries).where(eq(fkOfficialPnlSummaries.accountId, id)),
+      db.delete(fkOfficialPnlBatches).where(eq(fkOfficialPnlBatches.accountId, id)),
+      db.delete(amzInventoryLedger).where(eq(amzInventoryLedger.accountId, id)),
+      db.delete(amzSkuCosts).where(eq(amzSkuCosts.accountId, id)),
+      db.delete(amzAds).where(eq(amzAds.accountId, id)),
+      db.delete(amzReturns).where(eq(amzReturns.accountId, id)),
+      db.delete(amzSettlementLines).where(eq(amzSettlementLines.accountId, id)),
+      db.delete(amzOrders).where(eq(amzOrders.accountId, id)),
+      db.delete(amzUploadBatches).where(eq(amzUploadBatches.accountId, id)),
       db.delete(accounts).where(eq(accounts.id, id)),
     ]);
     return NextResponse.json({ ok: true });

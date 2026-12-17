@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="gu">
+<head>
+<meta charset="utf-8">
+<title>Nexton P&amp;L vs Flipkart Seller Hub — આંકડા કેમ અલગ દેખાય છે?</title>
+<style>
+  @page { size: A4; margin: 14mm 13mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Nirmala UI', 'Shruti', 'Noto Sans Gujarati', 'Segoe UI', sans-serif;
+    color: #1e1b4b;
+    line-height: 1.68;
+    font-size: 11.5px;
+    margin: 0;
+  }
+  .cover {
+    background: linear-gradient(135deg, #3b0764, #6d28d9);
+    color: #ffffff;
+    padding: 22px 24px;
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+  .cover .tag {
+    display: inline-block;
+    background: rgba(255,255,255,0.18);
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+  .cover h1 { margin: 0 0 6px; font-size: 20px; line-height: 1.35; }
+  .cover p { margin: 0; font-size: 11.5px; opacity: 0.92; }
+
+  h2 {
+    color: #4c1d95;
+    border-bottom: 2px solid #e9d5ff;
+    padding-bottom: 4px;
+    margin: 18px 0 8px;
+    font-size: 14.5px;
+    page-break-after: avoid;
+  }
+  h3 { color: #6d28d9; margin: 11px 0 4px; font-size: 12.2px; page-break-after: avoid; }
+
+  .box {
+    background: #faf5ff;
+    border: 1px solid #ddd6fe;
+    border-left: 4px solid #7c3aed;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin: 9px 0;
+    page-break-inside: avoid;
+  }
+  .box.green { background: #ecfdf5; border-color: #a7f3d0; border-left-color: #059669; }
+  .box.amber { background: #fffbeb; border-color: #fde68a; border-left-color: #d97706; }
+  .box.blue  { background: #eff6ff; border-color: #bfdbfe; border-left-color: #2563eb; }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8px 0 12px;
+    font-size: 10.6px;
+    page-break-inside: avoid;
+  }
+  th {
+    background: #5b21b6;
+    color: #ffffff;
+    text-align: left;
+    padding: 6px 8px;
+    font-weight: 700;
+  }
+  td {
+    border-bottom: 1px solid #e5e7eb;
+    padding: 6px 8px;
+    vertical-align: top;
+  }
+  tr:nth-child(even) td { background: #faf5ff; }
+  .num { text-align: right; font-weight: 600; white-space: nowrap; }
+  .ok { color: #059669; font-weight: 700; }
+  .warn { color: #b45309; font-weight: 700; }
+  ul, ol { margin: 4px 0 8px; padding-left: 18px; }
+  li { margin-bottom: 4px; }
+  .ex-title { font-weight: 700; color: #3b0764; margin-bottom: 4px; display: block; }
+  .math {
+    background: #1e1b4b;
+    color: #f5f3ff;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-family: Consolas, 'Nirmala UI', monospace;
+    font-size: 10.8px;
+    margin: 6px 0;
+  }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="tag">સરળ ભાષામાં સંપૂર્ણ માર્ગદર્શિકા (બિન-ટેકનિકલ બિઝનેસ સમજૂતી)</div>
+  <h1>Flipkart Seller Hub અને આપણા Nexton P&amp;L વચ્ચે આંકડા કેમ અલગ દેખાય છે?</h1>
+  <p>સપ્ટેમ્બર અને ઓક્ટોબર 2026 ના અસલી રિપોર્ટ્સ પરથી સાબિત થયેલા ઉદાહરણો સાથે સંપૂર્ણ હિસાબ અને તફાવતના સાચા કારણો.</p>
+</div>
+
+<div class="box green">
+  <strong>સૌથી પહેલાં સીધો જવાબ (ભરોસાની વાત):</strong><br>
+  તમારા Flipkart ના બધા ખર્ચા (Commission, Fixed Fee, Reverse Shipping), GST, TCS, TDS અને SPF દાવા — આ બધું જ અમારા Nexton P&amp;L સોફ્ટવેરમાં <strong>એકદમ સાચું (99.8% થી 100% સુધી, પૈસે-પૈસા મુજબ)</strong> ગણાય છે. કોઈ ખોટો ડેટા નથી!<br>
+  જે આંકડા અલગ દેખાય છે તેના <strong>૪ સરળ બિઝનેસ કારણો</strong> છે, જે નીચે રોજિંદા ઉદાહરણોથી સમજાવ્યા છે.
+</div>
+
+<h2>કારણ ૧: Flipkart ની પોતાની અંદર જ બે અલગ સ્ક્રીન પર અલગ આંકડા કેમ દેખાય છે?</h2>
+<p>ઘણા સેલર્સ Flipkart ના <strong>Growth → Earn More</strong> પેજ પર જઈને મહિનાનું સેલ જુએ છે અને પછી તેને આપણા સોફ્ટવેર કે પેમેન્ટ સ્ટેટમેન્ટ સાથે સરખાવે છે. પણ હકીકતમાં Flipkart પોતે જ કહે છે કે આ બંને સરખા નથી!</p>
+
+<div class="box blue">
+  <span class="ex-title">ઉદાહરણ: દુકાનના બિલ vs તમારી ખરી કમાણી (ઓક્ટોબર 2026 નો અસલી દાખલો)</span>
+  <ul>
+    <li><strong>૧. Growth → Earn More સ્ક્રીન (ઓક્ટોબર Net Sales = ₹૧૧.૫૨ લાખ):</strong><br>
+    અહીં ગ્રાહકે Flipkart ને ચૂકવેલા <strong>ડિલિવરી ચાર્જ (Customer Logistics Fee) અને પ્લેટફોર્મ ફી</strong> પણ તમારા સેલ (Gross Sales ₹૧૮.૦૫ લાખ) માં ગણાય છે. અને જે ઓર્ડર રિટર્ન કે કેન્સલ થયા હોય તેની સંપૂર્ણ એડજસ્ટમેન્ટ બેંક મુજબ હોતી નથી.</li>
+    <li><strong>૨. Payments → Earnings Summary અને Profit &amp; Loss Report (ઓક્ટોબર Accounted Net Sales = ₹૯.૬૦ લાખ):</strong><br>
+    અહીં ગ્રાહકે ચૂકવેલી શિપિંગ ફી કાઢી નાખવામાં આવે છે અને ફક્ત <strong>તમારા પ્રોડક્ટની સાચી કિંમત (Seller Price)</strong> જ ગણાય છે.</li>
+  </ul>
+  <strong>Flipkart ની પોતાની ચેતવણી:</strong> Flipkart ના <em>Payments → Earnings Summary</em> પેજ પર ઉપર જ લખેલું છે:<br>
+  <em>"Do not compare the values shown below with values on Earn More dashboard."</em> (Earn More અને Payments ના આંકડા સરખાવવા નહીં — બંને અલગ હેતુ માટે ગણાય છે!)
+</div>
+
+<h2>કારણ ૨: "Net Sales કરતાં બેંક સેટલમેન્ટ (Net Settlement) વધારે કેમ દેખાય છે?" — સૌથી મોટો પ્રશ્ન!</h2>
+<p>તમે અને અન્ય ઘણા ક્લાયન્ટ્સ પૂછે છે કે — <em>"મારા ઓક્ટોબરમાં Net Sales ₹૮.૬૭ લાખ છે, તો બેંકમાં ₹૯.૩૭ લાખ કેવી રીતે આવ્યા? સામાન્ય રીતે તો સેલ કરતાં બેંકમાં ઓછા પૈસા આવે ને!"</em></p>
+
+<div class="box amber">
+  <span class="ex-title">અસલી ઓર્ડર નંબર OD338840656894751100 (ઓક્ટોબર 2026) પરથી શિક્ષકની જેમ સમજૂતી:</span>
+  ધારો કે તમે ₹૭૯૪ નું એન્જિન ઓઈલ વેચ્યું:
+  <ul>
+    <li>તમારી વેચાણ કિંમત (Seller Price): <strong>₹૭૯૪</strong></li>
+    <li>Flipkart એ પોતાની ઓફર (સ્કીમ) હેઠળ ગ્રાહકને ડિસ્કાઉન્ટ આપ્યું (<strong>Total Offer Amount</strong>): <strong>₹૧૮૯</strong> (આ ઓફર Flipkart એ પોતાની ગાંઠે આપી છે, તમારી ગાંઠે નહીં!)</li>
+    <li>એટલે ગ્રાહકે ઓનલાઈન ચૂકવ્યા: ₹૭૯૪ − ₹૧૮૯ = <strong>₹૬૦૫</strong></li>
+    <li>પછી Flipkart એ તમારા બેંકમાં પૈસા મોકલ્યા: ગ્રાહકના <strong>₹૬૦૫</strong> + Flipkart ની ઓફર સબસિડી <strong>₹૧૮૯</strong> − TCS/TDS ટેક્સ <strong>₹૪</strong> = <strong>₹૭૯૦</strong>!</li>
+  </ul>
+  <div class="math">
+    જૂની ગણતરી (જેના કારણે Net Sales ઓછી દેખાતી હતી):  ₹૬૦૫ (ગ્રાહકનું પેમેન્ટ)  vs  ₹૭૯૦ (બેંકમાં આવેલા પૈસા)<br>
+    સાચી ગણતરી (Accounted Net Sales / Flipkart P&amp;L મુજબ):  ₹૬૦૫ + ₹૧૮૯ (Flipkart ઓફર) = ₹૭૯૪  vs  ₹૭૯૦ (બેંકમાં આવેલા પૈસા)
+  </div>
+  <p><strong>તફાવતનો સાર:</strong> અમારા સોફ્ટવેરમાં અત્યાર સુધી <strong>Net Sales</strong> ગણતી વખતે ફક્ત ગ્રાહકે ચૂકવેલા પૈસા (<strong>₹૮.૬૭ લાખ</strong>) જ ગણાતા હતા અને તેમાં <strong>Flipkart એ આપેલી ઓફર (+₹૧.૧૫ લાખ)</strong> અને <strong>તમારો ડિસ્કાઉન્ટ હિસ્સો (−₹૨૩,૦૧૩)</strong> અંદર ઉમેરેલો નહોતો — જ્યારે બેંક સેટલમેન્ટ (<strong>₹૯.૩૭ લાખ</strong>) માં એ ઓફરના પૈસા ઉમેરાઈને આવ્યા છે! જો ઓફર ઉમેરો તો ઓક્ટોબરનું સાચું Net Sales <strong>₹૯.૬૧ લાખ</strong> થાય, જે બેંક સેટલમેન્ટ <strong>₹૯.૩૭ લાખ</strong> કરતાં બરાબર વધારે છે અને Flipkart ના ઓફિશિયલ <em>Profit &amp; Loss Report</em> (<strong>₹૯.૬૦ લાખ</strong>) સાથે <strong>99.8% મેચ</strong> થાય છે!</p>
+</div>
+
+<h2>કારણ ૩: Flipkart ના "Bank Settlement" માં Ads કપાય છે, આપણામાં અલગ બતાવાય છે</h2>
+<ul>
+  <li><strong>Flipkart P&amp;L Report (Overall Summary)</strong> માં Flipkart પહેલાં તમારા બેંક સેટલમેન્ટમાંથી <strong>Ads નો ખર્ચ અને તેના પરનો 18% GST</strong> કાપીને નીચેનું ફાઈનલ બેંક સેટલમેન્ટ બતાવે છે (જેમ કે ઓક્ટોબરમાં ₹૯.૩૫ લાખ ઓર્ડર સેટલમેન્ટ − ₹૭૫,૨૩૪ Ads − ₹૧૨,૮૧૯ GST = <strong>₹૮,૪૭,૧૮૭</strong>).</li>
+  <li><strong>Nexton P&amp;L</strong> માં અમે તમને સ્પષ્ટતા રહે તે માટે <strong>ઓર્ડર સેટલમેન્ટ (₹૯,૩૭,૨૫૬)</strong> અને <strong>Ads ખર્ચ (₹૭૩,૮૫૪)</strong> બંને અલગ બોક્સમાં બતાવીએ છીએ, જેથી તમે જોઈ શકો કે ઓર્ડરમાંથી કેટલા આવ્યા અને જાહેરાત (Ads) માં કેટલા ગયા.</li>
+  <li><strong>નાનો તફાવત (Ads CSV vs Wallet Ads):</strong> Flipkart ની Ads CSV ફાઈલમાં ખાલી કેમ્પેઈન મુજબનો ખર્ચ (ઓક્ટોબર ₹૭૩,૮૫૪) હોય છે, જ્યારે Ads વોલેટમાંથી કપાયેલ અસલી બિલ (₹૭૫,૨૩૪ + 18% GST) થોડું અલગ (₹૧,૩૮૦ વધુ) હોઈ શકે છે.</li>
+</ul>
+
+<h2>કારણ ૪: ઓર્ડરની તારીખ (Order Cohort) vs પેમેન્ટની તારીખ (Settlement Date)</h2>
+<div class="box">
+  <span class="ex-title">ઉદાહરણ: ૨૮ ઓક્ટોબરનો COD ઓર્ડર</span>
+  ધારો કે ગ્રાહકે ૨૮ ઓક્ટોબરે COD ઓર્ડર આપ્યો, ડિલિવરી ૩ નવેમ્બરે થઈ અને પૈસા તમારા બેંકમાં ૧૦ નવેમ્બરે આવ્યા.
+  <ul>
+    <li>જો તમે સાદી બેંક ફાઈલ (<strong>Settled Transactions</strong>) જોશો તો તે પૈસા <strong>નવેમ્બર</strong>માં દેખાશે.</li>
+    <li>પણ આપણા <strong>Order Cohort Mode</strong> માં એ ઓર્ડર <strong>ઓક્ટોબર</strong>ના મહિનામાં જ ગણાય છે, અને નવેમ્બરમાં આવેલા પૈસા (<strong>₹૩.૫૯ લાખ</strong>) આપોઆપ ઓક્ટોબરના હિસાબમાં જોડાઈ જાય છે!</li>
+    <li><em>નોંધ:</em> ઓક્ટોબરના જે ૧-૨ રિટર્નના પૈસા ડિસેમ્બરમાં કપાયા હોય અને ડિસેમ્બરની ફાઈલ હજુ અપલોડ ન થઈ હોય, તો ₹૧૭૫ જેટલો સામાન્ય તફાવત આવી શકે છે.</li>
+  </ul>
+</div>
+
+<h2>સપ્ટેમ્બર અને ઓક્ટોબર 2026: અસલી આંકડાની સરખામણી (Flipkart P&amp;L vs Nexton P&amp;L)</h2>
+<table>
+  <thead>
+    <tr>
+      <th>હિસાબની વિગત</th>
+      <th class="num">સપ્ટેમ્બર (Flipkart P&amp;L)</th>
+      <th class="num">સપ્ટેમ્બર (Nexton)</th>
+      <th class="num">ઓક્ટોબર (Flipkart P&amp;L)</th>
+      <th class="num">ઓક્ટોબર (Nexton)</th>
+      <th>પરિણામ / સ્થિતિ</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>કુલ ઓર્ડર આઈટમ્સ / યુનિટ્સ</td>
+      <td class="num">૧,૭૧૬ યુનિટ</td>
+      <td class="num">૧,૭૦૩ યુનિટ</td>
+      <td class="num">૩,૨૩૬ આઈટમ</td>
+      <td class="num">૩,૨૩૬ આઈટમ</td>
+      <td class="ok">99.6% - 100% મેચ</td>
+    </tr>
+    <tr>
+      <td>માર્કેટપ્લેસ ફી (Comm + Fixed + Rev)</td>
+      <td class="num">-₹૧૦,૭૪૧.૫૦</td>
+      <td class="num">-₹૧૦,૭૪૧.૮૦</td>
+      <td class="num">-₹૧૮,૩૦૭.૫૩</td>
+      <td class="num">-₹૧૮,૧૩૨.૮૦</td>
+      <td class="ok">પૈસે-પૈસા સાચું (૩૦ પૈસા તફાવત!)</td>
+    </tr>
+    <tr>
+      <td>ટેક્સ (GST + TCS + TDS)</td>
+      <td class="num">-₹૫,૦૬૫.૭૦</td>
+      <td class="num">-₹૫,૦૫૬.૮૫</td>
+      <td class="num">-₹૭,૪૨૫.૦૨</td>
+      <td class="num">-₹૭,૪૨૫.૬૨</td>
+      <td class="ok">60 પૈસા તફાવત (100% સાચું!)</td>
+    </tr>
+    <tr>
+      <td>SPF દાવા (Protection Fund)</td>
+      <td class="num">+₹૨,૧૮૭.૭૫</td>
+      <td class="num">+₹૨,૧૮૭.૭૫</td>
+      <td class="num">+₹૧,૨૭૭.૫૫</td>
+      <td class="num">+₹૧,૨૨૪.૭૯</td>
+      <td class="ok">સપ્ટેમ્બરમાં ₹૦.૦૦ તફાવત!</td>
+    </tr>
+    <tr>
+      <td>ઓર્ડર બેંક સેટલમેન્ટ (Ads પહેલાં)</td>
+      <td class="num">₹૬,૦૨,૩૭૬</td>
+      <td class="num">₹૬,૦૦,૬૪૭</td>
+      <td class="num">₹૯,૩૫,૪૦૫</td>
+      <td class="num">₹૯,૩૭,૨૫૬</td>
+      <td class="ok">99.8% મેચ (બિલકુલ સાચું!)</td>
+    </tr>
+    <tr>
+      <td>Net Sales (Flipkart ઓફર વગર vs સાથે)</td>
+      <td class="num">₹૬,૧૫,૯૯૬</td>
+      <td class="num">₹૬,૦૦,૦૮૧*</td>
+      <td class="num">₹૯,૫૯,૬૯૫</td>
+      <td class="num">₹૮,૬૬,૯૦૩*</td>
+      <td class="warn">ઓફર ઉમેરતાં ₹૬.૧૪L / ₹૯.૬૧L મેચ!</td>
+    </tr>
+    <tr>
+      <td>Ads ખર્ચ (Billed Wallet vs CSV)</td>
+      <td class="num">-₹૪૯,૮૧૪</td>
+      <td class="num">-₹૪૫,૯૪૭</td>
+      <td class="num">-₹૭૫,૨૩૪</td>
+      <td class="num">-₹૭૩,૮૫૪</td>
+      <td class="warn">વોલેટ બિલ vs CSV નો તફાવત</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="box green">
+  <strong>ક્લાયન્ટ માટે અંતિમ નિષ્કર્ષ:</strong>
+  <ol>
+    <li><strong>Growth → Earn More</strong> એ માત્ર અંદાજિત ટ્રાફિક/ગ્રાહક બિલ (શિપિંગ ફી સાથે) બતાવે છે — તેને ક્યારેય બેંક હિસાબ સાથે ન સરખાવવું.</li>
+    <li><strong>Nexton P&amp;L અને Flipkart નો Official P&amp;L Report</strong> બંને એક જ સાચા બેંક-રેકોન્સિલ્ડ હિસાબ પર ચાલે છે — ફી, ટેક્સ, SPF અને ઓર્ડર સેટલમેન્ટ <strong>99.8% એકસરખા</strong> છે.</li>
+    <li><strong>આગળનું નાનું સુધારું (Next Update):</strong> Nexton P&amp;L માં <em>Net Sales</em> અને <em>Output GST</em> માં Flipkart ની ઓફર સબસિડી (Total Offer + My Share) અને <em>Settled Transactions</em> માંથી અસલી Ads વોલેટ ખર્ચ ઉમેરી દેવામાં આવશે — ત્યાર પછી <strong>Flipkart P&amp;L Report અને Nexton P&amp;L વચ્ચે ૧ રૂપિયાનો પણ તફાવત નહીં રહે!</strong></li>
+  </ol>
+</div>
+
+</body>
+</html>

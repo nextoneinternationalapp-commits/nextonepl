@@ -21,6 +21,7 @@ import {
   CalendarRange,
   LogOut,
   Trash2,
+  FileSpreadsheet,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
@@ -35,6 +36,7 @@ import { AmbientMesh3D } from "@/components/AmbientMesh3D";
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/cohorts", label: "Monthly Cohorts", icon: CalendarRange },
+  { href: "/official-pnl", label: "Official P&L Reports", icon: FileSpreadsheet },
   { href: "/uploads", label: "Uploads", icon: UploadCloud },
   { href: "/pnl", label: "P&L Analytics", icon: TrendingUp },
   { href: "/cost-sheet", label: "Cost Sheet", icon: TableProperties },
