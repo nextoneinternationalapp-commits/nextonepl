@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { and, eq, desc, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { uploadBatches, orders, settlements, adsReports, fkAccountAdjustments, fkOfficialPnlBatches, skuCosts } from "@/db/schema";
+import { uploadBatches, orders, settlements, adsReports, fkAccountAdjustments, fkAdOrders, fkOfficialPnlBatches, skuCosts } from "@/db/schema";
 import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export async function GET(req: Request) {
@@ -18,7 +18,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ batches, coverage: null });
     }
 
-    const [batches, orderMonthsRows, settleMonthsRows, adMonthsRows, officialRows, costStatRows, adjStatRows, stateStatRows] = await Promise.all([
+    const [batches, orderMonthsRows, settleMonthsRows, adMonthsRows, officialRows, costStatRows, adjStatRows, stateStatRows, adOrdersStatRows] = await Promise.all([
       db
         .select()
         .from(uploadBatches)
@@ -74,6 +74,11 @@ export async function GET(req: Request) {
         .from(orders)
         .where(and(eq(orders.accountId, accountId), sql`${orders.state} IS NOT NULL AND ${orders.state} != ''`))
         .catch(() => [] as { cnt: number }[]),
+      db
+        .select({ cnt: sql<number>`count(*)` })
+        .from(fkAdOrders)
+        .where(eq(fkAdOrders.accountId, accountId))
+        .catch(() => [] as { cnt: number }[]),
     ]);
 
     const coverage = {
@@ -85,6 +90,7 @@ export async function GET(req: Request) {
       costedSkus: Number(costStatRows[0]?.costedSkus ?? 0),
       adjustmentRows: Number(adjStatRows[0]?.cnt ?? 0),
       ordersWithState: Number(stateStatRows[0]?.cnt ?? 0),
+      adOrderRows: Number(adOrdersStatRows[0]?.cnt ?? 0),
     };
 
     return NextResponse.json({ batches, coverage });
@@ -110,6 +116,7 @@ export async function DELETE(req: Request) {
         db.delete(settlements).where(eq(settlements.accountId, accountId)),
         db.delete(adsReports).where(eq(adsReports.accountId, accountId)),
         db.delete(fkAccountAdjustments).where(eq(fkAccountAdjustments.accountId, accountId)),
+        db.delete(fkAdOrders).where(eq(fkAdOrders.accountId, accountId)),
         db.delete(uploadBatches).where(eq(uploadBatches.accountId, accountId)),
       ]);
       invalidateAccountRawCache(accountId);

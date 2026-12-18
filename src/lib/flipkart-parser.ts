@@ -1,11 +1,13 @@
 import * as XLSX from "xlsx";
 
-export type UploadType = "orders" | "payments" | "ads" | "cost_sheet";
+export type UploadType = "orders" | "payments" | "ads" | "ad_orders" | "cost_sheet";
 
 export interface NormalizedOrder {
   orderId: string;
   orderItemId: string;
   sku: string;
+  fsn?: string | null;
+  productTitle?: string | null;
   orderDate: string;
   status: string;
   quantity: number;
@@ -76,6 +78,21 @@ export interface NormalizedAd {
   adGstCredit: number;
 }
 
+export interface NormalizedAdOrder {
+  orderId: string;
+  orderItemId: string | null;
+  campaignId: string | null;
+  campaignName: string | null;
+  adGroupName: string | null;
+  sku: string | null;
+  fsn: string | null;
+  orderDate: string | null;
+  attributionType: string | null;
+  unitsSold: number;
+  adRevenue: number;
+  adSpend: number;
+}
+
 export interface NormalizedCost {
   sku: string;
   productName: string | null;
@@ -120,15 +137,24 @@ function str(val: unknown): string {
   return String(val).replace(/\s+/g, " ").trim();
 }
 
+function cleanQuoted(val: unknown): string {
+  return str(val).replace(/^"+|"+$/g, "").trim();
+}
+
 function cleanSku(val: unknown): string {
-  return str(val).replace(/^"+|"+$/g, "").replace(/^SKU:\s*/i, "").trim();
+  return cleanQuoted(val).replace(/^SKU:\s*/i, "").trim();
+}
+
+function cleanOrderId(val: unknown): string {
+  return cleanQuoted(val).replace(/^OD:\s*/i, "").trim();
+}
+
+function cleanFsn(val: unknown): string {
+  return cleanQuoted(val).replace(/^FSN:\s*/i, "").trim().toUpperCase();
 }
 
 function cleanOrderItemId(val: unknown): string {
-  return str(val)
-    .replace(/^"+|"+$/g, "")
-    .replace(/^OI:\s*/i, "")
-    .trim();
+  return cleanQuoted(val).replace(/^OI:\s*/i, "").trim();
 }
 
 function normalizeDate(val: unknown): string {
@@ -168,6 +194,8 @@ const KNOWN_HEADER_KEYWORDS = new Set([
   "sku",
   "seller sku",
   "sku id",
+  "fsn",
+  "product title",
   "order date",
   "order item status",
   "quantity",
@@ -192,9 +220,21 @@ const KNOWN_HEADER_KEYWORDS = new Set([
   "tcs",
   "tds amount",
   "tds",
+  "campaign id",
   "campaign name",
+  "adgroup id",
+  "adgroup name",
+  "ad group name",
   "ad spend",
   "banner spend",
+  "direct units sold",
+  "indirect units sold",
+  "attributed units",
+  "attributed revenue",
+  "direct revenue",
+  "indirect revenue",
+  "conversion rate",
+  "roi",
   "product cost",
   "packaging cost",
   "invoice amount",
@@ -408,6 +448,26 @@ export function detectUploadTypeFromWorkbook(
     return "payments";
   }
 
+  // PLA Campaign Order Report has BOTH Order/Order Item ID and Campaign/Attribution markers (and NOT bank settlement fees)
+  if (
+    hasAny(["order id", "order item id", "sub order id", "sub order item id"]) &&
+    hasAny([
+      "campaign name",
+      "campaign id",
+      "adgroup id",
+      "adgroup name",
+      "ad group name",
+      "attribution type",
+      "attributed revenue",
+      "attributed gmv",
+      "attributed units",
+      "direct units sold",
+      "direct units",
+    ])
+  ) {
+    return "ad_orders";
+  }
+
   if (
     hasAny(["banner spend", "ad spend", "campaign name", "direct units sold", "views"])
   ) {
@@ -435,6 +495,8 @@ export function detectUploadTypeFromWorkbook(
   }
 
   const lower = fileName.toLowerCase();
+  if (lower.includes("campaign_order") || lower.includes("campaign order") || lower.includes("ad_order"))
+    return "ad_orders";
   if (lower.includes("pca") || lower.includes("pal") || lower.includes("ads"))
     return "ads";
   if (lower.includes("payment") || lower.includes("settle"))
@@ -445,7 +507,7 @@ export function detectUploadTypeFromWorkbook(
   return fallbackType;
 }
 
-export function inferReportMeta(parsed: {uploadType: UploadType; orders?: NormalizedOrder[]; salesOrders?: NormalizedOrder[]; settlements?: NormalizedSettlement[]; ads?: NormalizedAd[]; costs?: NormalizedCost[];}): Record<string, unknown> {
+export function inferReportMeta(parsed: {uploadType: UploadType; orders?: NormalizedOrder[]; salesOrders?: NormalizedOrder[]; settlements?: NormalizedSettlement[]; ads?: NormalizedAd[]; adOrders?: NormalizedAdOrder[]; costs?: NormalizedCost[];}): Record<string, unknown> {
   const dates: string[] = [];
   const skus = new Set<string>();
   let rowsWithSku = 0;
@@ -460,6 +522,8 @@ export function inferReportMeta(parsed: {uploadType: UploadType; orders?: Normal
     for (const r of parsed.settlements || []) { pushDate(r.settlementDate); }
   } else if (parsed.uploadType === 'ads') {
     for (const r of parsed.ads || []) { pushDate(r.reportDate); pushSku(r.sku || undefined); }
+  } else if (parsed.uploadType === 'ad_orders') {
+    for (const r of parsed.adOrders || []) { pushDate(r.orderDate); pushSku(r.sku || undefined); }
   } else if (parsed.uploadType === 'cost_sheet') {
     for (const r of parsed.costs || []) { pushSku(r.sku); }
   }
@@ -472,6 +536,8 @@ export function inferReportMeta(parsed: {uploadType: UploadType; orders?: Normal
     const hasDate = rowsWithDate > 0;
     const hasSku = rowsWithSku > 0;
     granularity = hasDate && hasSku ? 'sku_date' : hasDate ? 'date_campaign' : hasSku ? 'sku_summary' : 'summary';
+  } else if (parsed.uploadType === 'ad_orders') {
+    granularity = 'campaign_order';
   } else if (parsed.uploadType === 'payments') {
     granularity = ((parsed.salesOrders?.length ? 'sales_rows+' : '') + 'settlement_rows');
   } else if (parsed.uploadType === 'orders') {
@@ -479,7 +545,18 @@ export function inferReportMeta(parsed: {uploadType: UploadType; orders?: Normal
   } else if (parsed.uploadType === 'cost_sheet') {
     granularity = 'sku_master';
   }
-  return { minDate, maxDate, months, granularity, uniqueSkus: skus.size, rowsWithDate, rowsWithSku, salesRowCount: parsed.salesOrders?.length || 0, settlementRowCount: parsed.settlements?.length || 0 };
+  return {
+    minDate,
+    maxDate,
+    months,
+    granularity,
+    uniqueSkus: skus.size,
+    rowsWithDate,
+    rowsWithSku,
+    hasFsn: parsed.uploadType === 'orders' ? true : undefined,
+    salesRowCount: parsed.salesOrders?.length || 0,
+    settlementRowCount: parsed.settlements?.length || 0,
+  };
 }
 
 export function parseWorkbookForUpload(
@@ -525,9 +602,11 @@ export function parseWorkbookForUpload(
           resolvedStatus = "RTO";
         }
         return {
-          orderId: str(pick(r, ["order id"])),
+          orderId: cleanOrderId(pick(r, ["order id"])),
           orderItemId: cleanOrderItemId(pick(r, ["order item id"])),
           sku: cleanSku(pick(r, ["sku", "seller sku", "sku id"])),
+          fsn: cleanFsn(pick(r, ["fsn", "flipkart serial number", "listing fsn"])) || null,
+          productTitle: cleanQuoted(pick(r, ["product title", "product name", "title"])) || null,
           orderDate: normalizeDate(
             pick(r, ["order date", "dispatch date", "buyer invoice date", "invoice date", "return requested date", "return approval date"])
           ),
@@ -691,9 +770,11 @@ export function parseWorkbookForUpload(
           const statusText = eventText;
           const isReturnRequested = /return requested|return request|return approved|open return|return in transit|pickup pending/i.test(statusText);
           salesOrders.push({
-            orderId: orderIdVal,
+            orderId: cleanOrderId(orderIdVal),
             orderItemId,
             sku: skuVal,
+            fsn: cleanFsn(pick(r, ["fsn", "flipkart serial number"])) || null,
+            productTitle: cleanQuoted(pick(r, ["product title", "product name"])) || null,
             orderDate: normalizeDate(orderDateRaw ?? settleDateRaw),
             status: eventText.includes("cancel")
               ? "CANCELLED"
@@ -984,6 +1065,85 @@ export function parseWorkbookForUpload(
       headers: best?.headers ?? [],
       rowCount: ads.length,
       ads,
+    };
+  }
+
+  if (uploadType === "ad_orders") {
+    const best =
+      allSheets.find(
+        (s) =>
+          s.normHeaders.some((h) => h.includes("order id") || h.includes("order item id")) &&
+          s.normHeaders.some(
+            (h) =>
+              h.includes("campaign") ||
+              h.includes("adgroup") ||
+              h.includes("ad group") ||
+              h.includes("attributed") ||
+              h.includes("direct units")
+          )
+      ) ??
+      allSheets.find((s) => s.rows.length > 0) ??
+      allSheets[0];
+
+    const adOrders: NormalizedAdOrder[] = (best?.normRows ?? [])
+      .map((r) => {
+        const orderIdRaw = cleanOrderId(pick(r, ["order id", "sub order id", "fk order id", "orderid"]));
+        const orderItemIdRaw = cleanOrderItemId(pick(r, ["order item id", "sub order item id", "orderitem id"])) || null;
+        const orderId = orderIdRaw || orderItemIdRaw || "";
+        const directUnits = num(pick(r, ["direct units sold", "direct units"]));
+        const indirectUnits = num(pick(r, ["indirect units sold", "indirect units"]));
+        const explicitUnits = num(pick(r, ["attributed units", "units sold", "units", "quantity"]));
+        const unitsSold =
+          directUnits + indirectUnits > 0
+            ? Math.round(directUnits + indirectUnits)
+            : explicitUnits > 0
+            ? Math.round(explicitUnits)
+            : 1;
+
+        const directRev = num(pick(r, ["direct revenue"]));
+        const indirectRev = num(pick(r, ["indirect revenue"]));
+        const explicitRev = num(
+          pick(r, ["total revenue", "attributed revenue", "attributed gmv", "revenue", "order value", "sales"])
+        );
+        const adRevenue = explicitRev > 0 ? explicitRev : directRev + indirectRev;
+        const adSpend = num(pick(r, ["ad spend", "spend", "attributed spend", "cost"]));
+
+        const rawAttr = cleanQuoted(pick(r, ["attribution type", "attribution", "ad type"]));
+        const attributionType =
+          rawAttr ||
+          (directUnits > 0 || directRev > 0
+            ? "Direct"
+            : indirectUnits > 0 || indirectRev > 0
+            ? "Indirect"
+            : "Paid");
+
+        return {
+          orderId,
+          orderItemId: orderItemIdRaw,
+          campaignId: cleanQuoted(pick(r, ["campaign id"])) || null,
+          campaignName: cleanQuoted(pick(r, ["campaign name", "campaign"])) || null,
+          adGroupName: cleanQuoted(pick(r, ["adgroup name", "ad group name", "ad group"])) || null,
+          sku: cleanSku(pick(r, ["sku id", "seller sku", "sku"])) || null,
+          fsn: cleanFsn(pick(r, ["fsn", "product id", "listing fsn"])) || null,
+          orderDate:
+            normalizeDate(
+              pick(r, ["order date", "conversion date", "attributed date", "date", "report date"])
+            ) ||
+            best?.metaDate ||
+            null,
+          attributionType,
+          unitsSold,
+          adRevenue,
+          adSpend,
+        };
+      })
+      .filter((r) => Boolean(r.orderId || r.orderItemId));
+
+    return {
+      sheetName: best?.sheetName ?? wb.SheetNames[0],
+      headers: best?.headers ?? [],
+      rowCount: adOrders.length,
+      adOrders,
     };
   }
 

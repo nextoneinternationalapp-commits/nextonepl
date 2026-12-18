@@ -59,6 +59,12 @@ const UPLOAD_TYPES: {
     desc: "SKU COGS, packaging & GST %",
     icon: TableProperties,
   },
+  {
+    id: "ad_orders",
+    title: "5. PLA Order Ads",
+    desc: "Campaign Order Report (Opt.)",
+    icon: Megaphone,
+  },
 ];
 
 interface ParsedFileJob {
@@ -96,6 +102,7 @@ interface CoverageSummary {
   costedSkus: number;
   adjustmentRows: number;
   ordersWithState: number;
+  adOrderRows?: number;
 }
 
 const CHUNK_SIZE = 800;
@@ -181,6 +188,8 @@ export default function UploadsPage() {
 
   const detectUploadType = (fileName: string): UploadType => {
     const lower = fileName.toLowerCase();
+    if (lower.includes("campaign_order") || lower.includes("campaign order") || lower.includes("ad_order"))
+      return "ad_orders";
     if (lower.includes("pca") || lower.includes("pal") || lower.includes("ads"))
       return "ads";
     if (lower.includes("order")) return "orders";
@@ -407,6 +416,48 @@ export default function UploadsPage() {
             )
           );
         }
+      } else if (job.uploadType === "ad_orders" && "adOrders" in p && p.adOrders) {
+        totalChunks = Math.max(1, Math.ceil(p.adOrders.length / CHUNK_SIZE));
+        for (let i = 0; i < totalChunks; i++) {
+          const chunk = p.adOrders.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          const res = await postChunkWithRetry({
+            accountId: selectedAccountId,
+            uploadType: "ad_orders",
+            fileName: job.fileName,
+            batchId,
+            totalRows: p.adOrders.length,
+            isFirstChunk: i === 0,
+            fileHash: job.fileHash,
+            meta: job.meta,
+            adOrders: chunk,
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (payload.duplicate) {
+            setBatches((prev) => prev.map((b) => (b.id === batchId ? { ...b, status: "duplicate" } : b)));
+            setJobs((prev) =>
+              prev.map((j) =>
+                j.id === job.id
+                  ? {
+                      ...j,
+                      status: "duplicate",
+                      progress: 100,
+                      errorMsg: payload.message || "Duplicate file content skipped",
+                      importStats: payload.stats,
+                    }
+                  : j
+              )
+            );
+            await loadBatches();
+            return;
+          }
+          setJobs((prev) =>
+            prev.map((j) =>
+              j.id === job.id
+                ? { ...j, progress: Math.round(((i + 1) / totalChunks) * 100), importStats: payload.stats || j.importStats }
+                : j
+            )
+          );
+        }
       } else if (job.uploadType === "cost_sheet" && "costs" in p && p.costs) {
         const res = await postChunkWithRetry({
           accountId: selectedAccountId,
@@ -505,7 +556,7 @@ export default function UploadsPage() {
     setIsImportingAll(true);
     try {
       // Deterministic import order ensures Orders rows exist before Payments & Ads enrich/link them
-      const tierOrder: UploadType[] = ["orders", "payments", "ads", "cost_sheet"];
+      const tierOrder: UploadType[] = ["orders", "payments", "ads", "ad_orders", "cost_sheet"];
       for (const tier of tierOrder) {
         const tierQueue = jobsRef.current.filter(
           (j) => j.uploadType === tier && j.status === "ready" && !importingIdsRef.current.has(j.id)
@@ -622,6 +673,7 @@ export default function UploadsPage() {
                   Cost Sheet: <span className={coverage.costedSkus > 0 ? "font-bold text-emerald-700" : "font-bold text-rose-600"}>{coverage.costedSkus}/{coverage.totalCostSkus} SKUs costed</span>
                   {" • "}Passbook Ads/Fines rows: <span className="font-bold text-indigo-700">{coverage.adjustmentRows.toLocaleString("en-IN")}</span>
                   {" • "}Buyer State rows: <span className={coverage.ordersWithState > 0 ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>{coverage.ordersWithState > 0 ? coverage.ordersWithState.toLocaleString("en-IN") : "0 (upload Tax Sales Report to enable State RTO)"}</span>
+                  {" • "}PLA Order Ads: <span className={(coverage.adOrderRows ?? 0) > 0 ? "font-bold text-emerald-700" : "font-bold text-slate-500"}>{(coverage.adOrderRows ?? 0) > 0 ? `${coverage.adOrderRows!.toLocaleString("en-IN")} rows` : "Optional (Campaign Order CSV)"}</span>
                 </div>
               </div>
               <span className="text-[10px] font-bold bg-violet-100 text-violet-800 px-2.5 py-1 rounded-full">
@@ -660,7 +712,7 @@ export default function UploadsPage() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Left 7 Cols: Type Selector + Dropzone */}
         <div className="xl:col-span-7 space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {UPLOAD_TYPES.map((t) => {
               const Icon = t.icon;
               const active = selectedType === t.id;

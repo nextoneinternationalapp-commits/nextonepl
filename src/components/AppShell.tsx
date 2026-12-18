@@ -22,6 +22,7 @@ import {
   LogOut,
   Trash2,
   FileSpreadsheet,
+  Wallet,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
@@ -36,6 +37,7 @@ import { AmbientMesh3D } from "@/components/AmbientMesh3D";
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/cohorts", label: "Monthly Cohorts", icon: CalendarRange },
+  { href: "/net-earnings", label: "Net Earnings & Ads", icon: Wallet },
   { href: "/official-pnl", label: "Official P&L Reports", icon: FileSpreadsheet },
   { href: "/uploads", label: "Uploads", icon: UploadCloud },
   { href: "/pnl", label: "P&L Analytics", icon: TrendingUp },

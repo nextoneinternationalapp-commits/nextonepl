@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { orders, settlements, skuCosts, adsReports, skuAliases, fkAccountAdjustments } from "@/db/schema";
+import { orders, settlements, skuCosts, adsReports, skuAliases, fkAccountAdjustments, fkAdOrders } from "@/db/schema";
 
 export interface PnlOptions {
   accountId: string;
@@ -12,6 +12,37 @@ export interface PnlOptions {
   platform?: "all" | "flipkart" | "shopsy";
   includeTax?: boolean;
   settledOnly?: boolean;
+  includeOrderDetails?: boolean;
+}
+
+export interface DetailedOrderItem {
+  orderId: string;
+  orderItemId: string;
+  orderDate: string;
+  sku: string;
+  skuKey: string;
+  fsn: string | null;
+  productTitle: string | null;
+  status: string;
+  quantity: number;
+  fulfilmentSource: string | null;
+  state: string | null;
+  grossSales: number;
+  returnSales: number;
+  netSales: number;
+  settled: boolean;
+  settlementDate: string | null;
+  bankSettlement: number;
+  claimPayment: number;
+  mpFees: number;
+  tcs: number;
+  tds: number;
+  gstOnFees: number;
+  taxCredits: number;
+  cogs: number | null;
+  returnLoss: number;
+  outputGst: number;
+  isCancelled: boolean;
 }
 
 export interface CohortMaturity {
@@ -35,6 +66,7 @@ export interface OrderDetailItem {
 
 export interface SkuPnlRow {
   sku: string;
+  fsn: string | null;
   productName: string;
   totalDispatched: number;
   deliveredQty: number;
@@ -135,6 +167,8 @@ type RawAccountData = {
     orderId: string;
     orderItemId: string;
     sku: string;
+    fsn: string | null;
+    productTitle: string | null;
     orderDate: string;
     status: string;
     quantity: number;
@@ -190,6 +224,7 @@ type RawAccountData = {
   }[];
   aliasRows: (typeof skuAliases.$inferSelect)[];
   allAdjustments: (typeof fkAccountAdjustments.$inferSelect)[];
+  allAdOrders: (typeof fkAdOrders.$inferSelect)[];
 };
 
 const rawDataCache = new Map<string, { ts: number; data: RawAccountData }>();
@@ -223,8 +258,18 @@ export async function fetchAccountRawData(accountId: string): Promise<RawAccount
       return [];
     }
   };
+  const loadAdOrders = async () => {
+    try {
+      return await db
+        .select()
+        .from(fkAdOrders)
+        .where(eq(fkAdOrders.accountId, accountId));
+    } catch {
+      return [];
+    }
+  };
   // Select only required columns (skip unused rawJson blobs to keep Turso transfer & memory fast)
-  const [allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments] = await Promise.all([
+  const [allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments, allAdOrders] = await Promise.all([
     db
       .select({
         id: orders.id,
@@ -233,6 +278,8 @@ export async function fetchAccountRawData(accountId: string): Promise<RawAccount
         orderId: orders.orderId,
         orderItemId: orders.orderItemId,
         sku: orders.sku,
+        fsn: orders.fsn,
+        productTitle: orders.productTitle,
         orderDate: orders.orderDate,
         status: orders.status,
         quantity: orders.quantity,
@@ -296,8 +343,9 @@ export async function fetchAccountRawData(accountId: string): Promise<RawAccount
       .where(eq(adsReports.accountId, accountId)),
     loadAliases(),
     loadAdjustments(),
+    loadAdOrders(),
   ]);
-  const data: RawAccountData = { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments };
+  const data: RawAccountData = { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments, allAdOrders };
   rawDataCache.set(accountId, { ts: Date.now(), data });
   return data;
 }
@@ -428,6 +476,8 @@ export async function computeAccountPnl(
         ...prev,
         orderItemId: itemKey,
         sku: prev.sku || o.sku,
+        fsn: prev.fsn || o.fsn,
+        productTitle: prev.productTitle || o.productTitle,
         orderDate: prev.orderDate || o.orderDate,
         grossSales: chosenGross,
         returnSales: chosenReturn,
@@ -554,6 +604,7 @@ export async function computeAccountPnl(
     return costMap.get(sku);
   };
   const skuMap = new Map<string, SkuPnlRow>();
+  const rawOrderDetailsBySku = new Map<string, DetailedOrderItem[]>();
   const overdueOrders: OverdueOrderItem[] = [];
   const weightOvercharges: WeightOverchargeItem[] = [];
   const stateRtoMap = new Map<
@@ -681,7 +732,8 @@ export async function computeAccountPnl(
 
     const row = skuMap.get(skuKey) ?? {
       sku: displaySku,
-      productName: rawCost?.productName ?? "",
+      fsn: o.fsn ?? null,
+      productName: rawCost?.productName ?? o.productTitle ?? "",
       totalDispatched: 0,
       deliveredQty: 0,
       rtoQty: 0,
@@ -709,6 +761,8 @@ export async function computeAccountPnl(
       netPnlAfterGstEstimate: cost ? 0 : null,
       ordersList: [],
     };
+    if (!row.fsn && o.fsn) row.fsn = o.fsn;
+    if (!row.productName && o.productTitle) row.productName = o.productTitle;
 
     if (status === "CANCELLED") {
       row.cancelQty += o.quantity;
@@ -783,6 +837,9 @@ export async function computeAccountPnl(
 
     // Only charge COGS when order actually has sales/settlement evidence (no fake COGS on cashback-only zero-sale rows)
     const hasSaleOrReturn = o.grossSales > 0 || Math.abs(o.returnSales) > 0;
+    let itemCogsForDetail: number | null = cost ? 0 : null;
+    let itemReturnLossForDetail = 0;
+    let itemOutGstForDetail = 0;
     if (cost && row.cogs !== null && (hasSaleOrReturn || Boolean(settle))) {
       const baseProduct =
         includeTax && !cost.isCostWithGst
@@ -806,6 +863,8 @@ export async function computeAccountPnl(
       }
       row.cogs += orderCogs;
       row.returnLoss += orderReturnLoss;
+      itemCogsForDetail = orderCogs;
+      itemReturnLossForDetail = orderReturnLoss;
 
       // Output GST on Accounted Net Sales (inclusive rate); negative item net sales reverse prior output GST credit.
       const sellingGstPct = Math.max(0, Number(cost.sellingGstPct || 0));
@@ -814,6 +873,7 @@ export async function computeAccountPnl(
           ? orderNetSales * (sellingGstPct / (100 + sellingGstPct))
           : 0;
       row.estimatedOutputGst += itemOutGst;
+      itemOutGstForDetail = itemOutGst;
       // Input credit estimate on product+packaging (based on configured purchase/packaging GST%)
       const purchaseGstPct = Math.max(0, Number(cost.purchaseGstPct || 0));
       const packagingGstPct = Math.max(0, Number(cost.packagingGstPct || 0));
@@ -835,6 +895,44 @@ export async function computeAccountPnl(
       const tPrev = trendMap.get(dateKey) ?? { month: dateKey, netSales: 0, netProfit: 0 };
       tPrev.netSales += orderNetSales;
       trendMap.set(dateKey, tPrev);
+    }
+
+    if (opts.includeOrderDetails) {
+      const itemTaxCredit = settle ? -(settle.tcs || 0) - (settle.tds || 0) + (settle.gstOnFees || 0) : 0;
+      const lastPayoutDate = settle && settle.payoutMonths.length > 0
+        ? settle.payoutMonths[settle.payoutMonths.length - 1].month
+        : null;
+      const dList = rawOrderDetailsBySku.get(skuKey) ?? [];
+      dList.push({
+        orderId: o.orderId,
+        orderItemId: o.orderItemId,
+        orderDate: o.orderDate,
+        sku: displaySku,
+        skuKey,
+        fsn: o.fsn ?? null,
+        productTitle: o.productTitle ?? rawCost?.productName ?? null,
+        status: o.status,
+        quantity: o.quantity,
+        fulfilmentSource: o.fulfilmentSource ?? null,
+        state: o.state ?? null,
+        grossSales: itemGross,
+        returnSales: itemReturn,
+        netSales: orderNetSales,
+        settled: Boolean(settle),
+        settlementDate: lastPayoutDate,
+        bankSettlement: settle ? settle.settlementValue : 0,
+        claimPayment: settle ? settle.claimPayment : 0,
+        mpFees: settle ? settle.mpFee : 0,
+        tcs: settle ? settle.tcs : 0,
+        tds: settle ? settle.tds : 0,
+        gstOnFees: settle ? settle.gstOnFees : 0,
+        taxCredits: itemTaxCredit,
+        cogs: itemCogsForDetail,
+        returnLoss: itemReturnLossForDetail,
+        outputGst: itemOutGstForDetail,
+        isCancelled: status === "CANCELLED",
+      });
+      rawOrderDetailsBySku.set(skuKey, dList);
     }
 
     skuMap.set(skuKey, row);
@@ -1303,6 +1401,10 @@ export async function computeAccountPnl(
     totalSkus,
     summary: finalSummary,
     skuRows: filteredRows,
+    detailedOrders: opts.includeOrderDetails
+      ? Array.from(rawOrderDetailsBySku.values()).flat()
+      : undefined,
+    filteredAdRows: opts.includeOrderDetails ? adRows : undefined,
     overdueOrders,
     weightOvercharges,
     adsSummary,

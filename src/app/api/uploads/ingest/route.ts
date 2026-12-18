@@ -1,5 +1,5 @@
 ﻿import { NextResponse } from "next/server";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   uploadBatches,
@@ -8,11 +8,13 @@ import {
   adsReports,
   skuCosts,
   fkAccountAdjustments,
+  fkAdOrders,
 } from "@/db/schema";
 import type {
   NormalizedOrder,
   NormalizedSettlement,
   NormalizedAd,
+  NormalizedAdOrder,
   NormalizedCost,
   NormalizedAccountAdjustment,
 } from "@/lib/flipkart-parser";
@@ -74,13 +76,31 @@ function adSig(a: { reportType: string; campaignName?: string | null; sku?: stri
   return [a.reportType || "PLA", a.campaignName ?? "", normSku(a.sku ?? ""), a.reportDate ?? "", moneyKey(a.adSpend)].join("|");
 }
 
+function adOrderSig(a: {
+  orderId: string;
+  orderItemId?: string | null;
+  campaignName?: string | null;
+  sku?: string | null;
+  fsn?: string | null;
+  orderDate?: string | null;
+}) {
+  return [
+    normId(a.orderId),
+    normId(a.orderItemId ?? ""),
+    String(a.campaignName ?? "").trim().toUpperCase(),
+    normSku(a.sku ?? ""),
+    String(a.fsn ?? "").trim().toUpperCase(),
+    a.orderDate ?? "",
+  ].join("|");
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
     const accountId = String(body.accountId ?? "").trim();
     const uploadType = String(body.uploadType ?? "").trim();
     const fileName = String(body.fileName ?? "").trim();
-    const batchId = String(body.batchId ?? crypto.randomUUID());
+    let batchId = String(body.batchId ?? crypto.randomUUID());
     const totalRows = Number(body.totalRows ?? 0);
     const isFirstChunk = Boolean(body.isFirstChunk);
     const fileHash = typeof body.fileHash === "string" && body.fileHash ? String(body.fileHash) : null;
@@ -95,21 +115,46 @@ export async function POST(req: Request) {
 
     const db = getDb();
     const stats = emptyStats();
+    let isEnrichingLegacyBatch = false;
 
     // Phase 1: exact-file fingerprint guard (content-based, filename-independent)
     if (isFirstChunk && fileHash) {
       const existing = await db
-        .select({ id: uploadBatches.id, fileName: uploadBatches.fileName, uploadedAt: uploadBatches.uploadedAt })
+        .select({ id: uploadBatches.id, fileName: uploadBatches.fileName, uploadedAt: uploadBatches.uploadedAt, metaJson: uploadBatches.metaJson })
         .from(uploadBatches)
         .where(and(eq(uploadBatches.accountId, accountId), eq(uploadBatches.fileHash, fileHash), eq(uploadBatches.uploadType, uploadType)));
       if (existing.length > 0) {
-        return NextResponse.json({
-          ok: true,
-          duplicate: true,
-          batchId: existing[0].id,
-          message: `Duplicate file content skipped (already imported as "${existing[0].fileName}").`,
-          stats: { ...emptyStats(), skippedDuplicate: totalRows || 1, warnings: ["Exact same file content was already imported for this account. Skipped to protect data accuracy (no data loss)."] },
-        });
+        let shouldAllowFsnEnrich = false;
+        if (uploadType === "orders") {
+          try {
+            const prevMeta = existing[0].metaJson ? JSON.parse(existing[0].metaJson) : {};
+            const hasFsnMeta = Boolean(prevMeta?.fileMeta?.hasFsn);
+            if (!hasFsnMeta) {
+              const fsnCheck = await db
+                .select({ id: orders.id })
+                .from(orders)
+                .where(and(eq(orders.accountId, accountId), eq(orders.batchId, existing[0].id), isNotNull(orders.fsn)))
+                .limit(1);
+              if (fsnCheck.length === 0) {
+                shouldAllowFsnEnrich = true;
+              }
+            }
+          } catch {
+            // fallback to duplicate skip
+          }
+        }
+        if (shouldAllowFsnEnrich) {
+          batchId = existing[0].id;
+          isEnrichingLegacyBatch = true;
+        } else {
+          return NextResponse.json({
+            ok: true,
+            duplicate: true,
+            batchId: existing[0].id,
+            message: `Duplicate file content skipped (already imported as "${existing[0].fileName}").`,
+            stats: { ...emptyStats(), skippedDuplicate: totalRows || 1, warnings: ["Exact same file content was already imported for this account. Skipped to protect data accuracy (no data loss)."] },
+          });
+        }
       }
     }
 
@@ -176,6 +221,8 @@ export async function POST(req: Request) {
           ...prev,
           ...o,
           sku: prev.sku || o.sku,
+          fsn: prev.fsn || o.fsn || null,
+          productTitle: prev.productTitle || o.productTitle || null,
           orderDate: prev.orderDate || o.orderDate,
           grossSales: (source === "payments_sales" ? (pickNext ? o.grossSales : prev.grossSales) : (prevHasMoney ? prev.grossSales : o.grossSales)),
           returnSales: (source === "payments_sales" ? (pickNext ? o.returnSales : prev.returnSales) : (Math.abs(prev.returnSales) > 0 ? prev.returnSales : o.returnSales)),
@@ -211,6 +258,8 @@ export async function POST(req: Request) {
             orderId: o.orderId,
             orderItemId: o.orderItemId,
             sku: o.sku,
+            fsn: o.fsn ?? null,
+            productTitle: o.productTitle ?? null,
             orderDate: o.orderDate,
             status: o.status,
             quantity: o.quantity,
@@ -251,6 +300,8 @@ export async function POST(req: Request) {
             id: prev.id,
             patch: {
               sku: prev.sku || o.sku,
+              fsn: prev.fsn || o.fsn || null,
+              productTitle: prev.productTitle || o.productTitle || null,
               orderDate: prev.orderDate || o.orderDate,
               status: mergedStatus,
               grossSales: nextGross > 0 ? nextGross : prev.grossSales,
@@ -469,8 +520,8 @@ export async function POST(req: Request) {
       return st;
     };
 
-    // create batch on first chunk
-    if (isFirstChunk) {
+    // create batch on first chunk (unless enriching an existing legacy batch)
+    if (isFirstChunk && !isEnrichingLegacyBatch) {
       await db.insert(uploadBatches).values({
         id: batchId,
         accountId,
@@ -562,6 +613,68 @@ export async function POST(req: Request) {
       await ensureSkusInCostSheet(incomingAds.map(a => a.sku || "").filter(Boolean) as string[]);
     }
 
+    if (uploadType === "ad_orders" && Array.isArray(body.adOrders)) {
+      const incoming = (body.adOrders as NormalizedAdOrder[])
+        .map((r) => ({ ...r, orderId: normId(r.orderId || r.orderItemId || "") }))
+        .filter((r) => r.orderId);
+      const orderIds = Array.from(new Set(incoming.map((r) => r.orderId)));
+      const existingRows: {
+        orderId: string;
+        orderItemId: string | null;
+        campaignName: string | null;
+        sku: string | null;
+        fsn: string | null;
+        orderDate: string | null;
+      }[] = [];
+      for (let i = 0; i < orderIds.length; i += 80) {
+        const slice = orderIds.slice(i, i + 80);
+        const rows = await db
+          .select({
+            orderId: fkAdOrders.orderId,
+            orderItemId: fkAdOrders.orderItemId,
+            campaignName: fkAdOrders.campaignName,
+            sku: fkAdOrders.sku,
+            fsn: fkAdOrders.fsn,
+            orderDate: fkAdOrders.orderDate,
+          })
+          .from(fkAdOrders)
+          .where(and(eq(fkAdOrders.accountId, accountId), inArray(fkAdOrders.orderId, slice)));
+        existingRows.push(...rows);
+      }
+      const existingSigs = new Set(existingRows.map((r) => adOrderSig(r)));
+      const toInsert: (typeof fkAdOrders.$inferInsert)[] = [];
+      for (const r of incoming) {
+        const sig = adOrderSig(r);
+        if (existingSigs.has(sig)) {
+          chunkStats.skippedDuplicate++;
+          continue;
+        }
+        existingSigs.add(sig);
+        toInsert.push({
+          id: crypto.randomUUID(),
+          accountId,
+          batchId,
+          orderId: r.orderId,
+          orderItemId: r.orderItemId ? normId(r.orderItemId) : null,
+          campaignId: r.campaignId ?? null,
+          campaignName: r.campaignName ?? null,
+          adGroupName: r.adGroupName ?? null,
+          sku: r.sku ? String(r.sku).trim() : null,
+          fsn: r.fsn ? String(r.fsn).trim().toUpperCase() : null,
+          orderDate: r.orderDate ?? null,
+          attributionType: r.attributionType ?? "Paid",
+          unitsSold: Math.max(0, Math.round(Number(r.unitsSold || 1))),
+          adRevenue: Number(r.adRevenue || 0),
+          adSpend: Number(r.adSpend || 0),
+        });
+        chunkStats.inserted++;
+      }
+      for (let i = 0; i < toInsert.length; i += 50) {
+        await db.insert(fkAdOrders).values(toInsert.slice(i, i + 50)).onConflictDoNothing();
+      }
+      await ensureSkusInCostSheet(incoming.map((a) => a.sku || "").filter(Boolean) as string[]);
+    }
+
     if (uploadType === "cost_sheet" && Array.isArray(body.costs)) {
       const now = new Date();
       const incoming = body.costs as NormalizedCost[];
@@ -612,7 +725,7 @@ export async function POST(req: Request) {
     }
 
     invalidateAccountRawCache(accountId);
-    return NextResponse.json({ ok: true, batchId, stats: chunkStats, duplicate: false });
+    return NextResponse.json({ ok: true, batchId, resolvedBatchId: batchId, stats: chunkStats, duplicate: false, enrichedLegacy: isEnrichingLegacyBatch });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Ingest failed" },

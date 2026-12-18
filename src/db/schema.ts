@@ -16,7 +16,7 @@ export const uploadBatches = sqliteTable(
     accountId: text("account_id")
       .notNull()
       .references(() => accounts.id, { onDelete: "cascade" }),
-    uploadType: text("upload_type").notNull(), // orders | payments | ads | cost_sheet
+    uploadType: text("upload_type").notNull(), // orders | payments | ads | ad_orders | cost_sheet
     fileName: text("file_name").notNull(),
     rowCount: integer("row_count").notNull().default(0),
     status: text("status").notNull().default("completed"), // processing | completed | failed | duplicate
@@ -91,6 +91,8 @@ export const orders = sqliteTable(
     orderId: text("order_id").notNull(),
     orderItemId: text("order_item_id").notNull(),
     sku: text("sku").notNull(),
+    fsn: text("fsn"),
+    productTitle: text("product_title"),
     orderDate: text("order_date").notNull(), // YYYY-MM-DD
     status: text("status").notNull(), // DELIVERED | RTO | RETURNED | REPLACEMENT | CANCELLED | READY_TO_SHIP
     quantity: integer("quantity").notNull().default(1),
@@ -105,6 +107,7 @@ export const orders = sqliteTable(
   },
   (table) => [
     index("idx_orders_account_date").on(table.accountId, table.orderDate),
+    index("idx_orders_account_fsn").on(table.accountId, table.fsn),
     index("idx_orders_item_id").on(table.orderItemId),
     uniqueIndex("uq_orders_account_item").on(table.accountId, table.orderItemId),
   ]
@@ -471,5 +474,37 @@ export const fkAccountAdjustments = sqliteTable(
   (table) => [
     index("idx_fk_adj_acc_date").on(table.accountId, table.paymentDate),
     index("idx_fk_adj_batch").on(table.batchId),
+  ]
+);
+
+// Order-level PLA Ad Attribution rows from Flipkart "Campaign Order Report" (optional upload for Paid vs Organic Order split)
+export const fkAdOrders = sqliteTable(
+  "fk_ad_orders",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => uploadBatches.id, { onDelete: "cascade" }),
+    orderId: text("order_id").notNull(),
+    orderItemId: text("order_item_id"),
+    campaignId: text("campaign_id"),
+    campaignName: text("campaign_name"),
+    adGroupName: text("ad_group_name"),
+    sku: text("sku"),
+    fsn: text("fsn"),
+    orderDate: text("order_date"), // YYYY-MM-DD
+    attributionType: text("attribution_type"), // Direct | Indirect | Paid
+    unitsSold: integer("units_sold").notNull().default(1),
+    adRevenue: real("ad_revenue").notNull().default(0),
+    adSpend: real("ad_spend").notNull().default(0),
+  },
+  (table) => [
+    index("idx_fk_ad_orders_acc_order").on(table.accountId, table.orderId),
+    index("idx_fk_ad_orders_acc_item").on(table.accountId, table.orderItemId),
+    index("idx_fk_ad_orders_acc_date").on(table.accountId, table.orderDate),
+    index("idx_fk_ad_orders_batch").on(table.batchId),
   ]
 );
