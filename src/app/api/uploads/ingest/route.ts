@@ -72,8 +72,40 @@ function settlementSig(s: { orderItemId: string; settlementDate?: string | null;
     moneyKey(s.tds),
   ].join("|");
 }
-function adSig(a: { reportType: string; campaignName?: string | null; sku?: string | null; reportDate?: string | null; adSpend: number }) {
-  return [a.reportType || "PLA", a.campaignName ?? "", normSku(a.sku ?? ""), a.reportDate ?? "", moneyKey(a.adSpend)].join("|");
+function parseAdGroupKeyFromRaw(rawJson: string | null | undefined): string {
+  if (!rawJson) return "";
+  try {
+    const parsed = JSON.parse(rawJson) as { adGroupKey?: string | null };
+    return String(parsed?.adGroupKey ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function adSig(a: {
+  reportType: string;
+  campaignName?: string | null;
+  adGroupKey?: string | null;
+  sku?: string | null;
+  reportDate?: string | null;
+  views?: number;
+  clicks?: number;
+  unitsSold?: number;
+  adSpend: number;
+  adRevenue?: number;
+}, includeGroup = true) {
+  return [
+    a.reportType || "PLA",
+    a.campaignName ?? "",
+    includeGroup ? (a.adGroupKey ?? "") : "",
+    normSku(a.sku ?? ""),
+    a.reportDate ?? "",
+    String(Math.round(Number(a.views ?? 0))),
+    String(Math.round(Number(a.clicks ?? 0))),
+    String(Math.round(Number(a.unitsSold ?? 0))),
+    moneyKey(a.adSpend),
+    moneyKey(a.adRevenue ?? 0),
+  ].join("|");
 }
 
 function adOrderSig(a: {
@@ -558,37 +590,108 @@ export async function POST(req: Request) {
       const incomingAds = body.ads as NormalizedAd[];
       // scope existing check to this account but only for relevant dates to keep it fast
       const dates = Array.from(new Set(incomingAds.map(a=>a.reportDate).filter(Boolean) as string[]));
-      let existingAds: any[] = [];
+      const adSelectCols = {
+        batchId: adsReports.batchId,
+        reportType: adsReports.reportType,
+        campaignName: adsReports.campaignName,
+        sku: adsReports.sku,
+        reportDate: adsReports.reportDate,
+        views: adsReports.views,
+        clicks: adsReports.clicks,
+        unitsSold: adsReports.unitsSold,
+        adSpend: adsReports.adSpend,
+        adRevenue: adsReports.adRevenue,
+        rawJson: adsReports.rawJson,
+      };
+      let existingAds: {
+        batchId: string;
+        reportType: string;
+        campaignName: string | null;
+        sku: string | null;
+        reportDate: string | null;
+        views: number;
+        clicks: number;
+        unitsSold: number;
+        adSpend: number;
+        adRevenue: number;
+        rawJson: string | null;
+      }[] = [];
       if (dates.length > 0) {
         for (let i=0;i<dates.length;i+=60) {
           const slice = dates.slice(i,i+60);
           const rows = await db
-            .select({ reportType: adsReports.reportType, campaignName: adsReports.campaignName, sku: adsReports.sku, reportDate: adsReports.reportDate, adSpend: adsReports.adSpend })
+            .select(adSelectCols)
             .from(adsReports)
             .where(and(eq(adsReports.accountId, accountId), inArray(adsReports.reportDate, slice)));
           existingAds.push(...rows);
         }
       } else {
         existingAds = await db
-          .select({ reportType: adsReports.reportType, campaignName: adsReports.campaignName, sku: adsReports.sku, reportDate: adsReports.reportDate, adSpend: adsReports.adSpend })
+          .select(adSelectCols)
           .from(adsReports)
           .where(eq(adsReports.accountId, accountId));
       }
-      const adSigSet = new Set(existingAds.map((a) => adSig(a as any)));
-      const skuDateSpend = new Set(existingAds.filter(a=>a.sku && a.reportDate).map(a => `${normSku(a.sku!)}|${a.reportDate}|${moneyKey(a.adSpend)}`));
+
+      // Count how many times each signature exists in OTHER batches (never block distinct AdGroups inside the same upload!)
+      const otherStrictCount = new Map<string, number>();
+      const selfStrictCount = new Map<string, number>();
+      const otherLegacyNullGroupCount = new Map<string, number>();
+      const selfLegacyCount = new Map<string, number>();
+      const otherBatchCampaignSpend = new Set<string>();
+
+      for (const e of existingAds) {
+        const gk = parseAdGroupKeyFromRaw(e.rawJson);
+        const sSig = adSig({ ...e, adGroupKey: gk }, true);
+        const lSig = adSig(e, false);
+        if (e.batchId === batchId) {
+          selfStrictCount.set(sSig, (selfStrictCount.get(sSig) ?? 0) + 1);
+          selfLegacyCount.set(lSig, (selfLegacyCount.get(lSig) ?? 0) + 1);
+        } else {
+          otherStrictCount.set(sSig, (otherStrictCount.get(sSig) ?? 0) + 1);
+          if (!gk) {
+            otherLegacyNullGroupCount.set(lSig, (otherLegacyNullGroupCount.get(lSig) ?? 0) + 1);
+          }
+          if (e.sku && e.reportDate && Number(e.adSpend) > 0) {
+            otherBatchCampaignSpend.add(
+              `${e.campaignName ?? ""}|${normSku(e.sku)}|${e.reportDate}|${moneyKey(e.adSpend)}`
+            );
+          }
+        }
+      }
 
       const list: (typeof adsReports.$inferInsert)[] = [];
       for (const a of incomingAds) {
-        const sig = adSig(a as any);
-        if (adSigSet.has(sig)) { chunkStats.skippedDuplicate++; continue; }
-        const overlapKey = a.sku && a.reportDate ? `${normSku(a.sku)}|${a.reportDate}|${moneyKey(a.adSpend)}` : null;
-        if (overlapKey && skuDateSpend.has(overlapKey)) {
-          // Same SKU+date+spend exists (possibly different campaign/granularity). Do NOT drop data silently.
-          // Keep the row but warn so totals can be reviewed; exact duplicates are already skipped above.
-          if (chunkStats.warnings.length < 20) chunkStats.warnings.push(`Possible overlapping ad row kept for SKU ${a.sku} ${a.reportDate} (same spend seen in another campaign/granularity). Verify ads are not double-uploaded.`);
+        const sSig = adSig(a, true);
+        const lSig = adSig(a, false);
+
+        const dupStrict = (selfStrictCount.get(sSig) ?? 0) < (otherStrictCount.get(sSig) ?? 0);
+        const dupLegacy =
+          Boolean(a.adGroupKey) &&
+          (selfLegacyCount.get(lSig) ?? 0) < (otherLegacyNullGroupCount.get(lSig) ?? 0);
+
+        if (dupStrict || dupLegacy) {
+          selfStrictCount.set(sSig, (selfStrictCount.get(sSig) ?? 0) + 1);
+          selfLegacyCount.set(lSig, (selfLegacyCount.get(lSig) ?? 0) + 1);
+          chunkStats.skippedDuplicate++;
+          continue;
         }
-        adSigSet.add(sig);
-        if (overlapKey) skuDateSpend.add(overlapKey);
+
+        // Only warn if another uploaded file already has >₹0 spend on the exact same campaign + SKU + date + spend
+        const overlapKey =
+          a.sku && a.reportDate && Number(a.adSpend) > 0
+            ? `${a.campaignName ?? ""}|${normSku(a.sku)}|${a.reportDate}|${moneyKey(a.adSpend)}`
+            : null;
+        if (overlapKey && otherBatchCampaignSpend.has(overlapKey)) {
+          if (chunkStats.warnings.length < 20) {
+            chunkStats.warnings.push(
+              `Possible overlapping ad row kept for ${a.sku} (${a.campaignName || "Campaign"} • ${a.reportDate}) seen in another batch.`
+            );
+          }
+        }
+
+        selfStrictCount.set(sSig, (selfStrictCount.get(sSig) ?? 0) + 1);
+        selfLegacyCount.set(lSig, (selfLegacyCount.get(lSig) ?? 0) + 1);
+
         list.push({
           id: crypto.randomUUID(),
           accountId,
@@ -603,7 +706,7 @@ export async function POST(req: Request) {
           adSpend: a.adSpend,
           adRevenue: a.adRevenue,
           adGstCredit: a.adGstCredit,
-          rawJson: null,
+          rawJson: a.adGroupKey ? JSON.stringify({ adGroupKey: a.adGroupKey }) : null,
         });
         chunkStats.inserted++;
       }

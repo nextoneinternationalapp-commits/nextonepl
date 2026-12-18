@@ -68,6 +68,7 @@ export interface NormalizedAccountAdjustment {
 export interface NormalizedAd {
   reportType: "PAL" | "PCA";
   campaignName: string | null;
+  adGroupKey?: string | null;
   sku: string | null;
   reportDate: string | null;
   views: number;
@@ -1030,6 +1031,8 @@ export function parseWorkbookForUpload(
           return {
             reportType: "PCA" as const,
             campaignName: str(pick(r, ["campaign name"])) || null,
+            adGroupKey:
+              str(pick(r, ["banner id", "ad group id", "adgroup id", "ad group name", "adgroup name"])) || null,
             sku: null,
             reportDate: best?.metaDate ?? null,
             views: num(pick(r, ["views"])),
@@ -1045,6 +1048,8 @@ export function parseWorkbookForUpload(
           return {
             reportType: "PAL" as const,
             campaignName: str(pick(r, ["campaign name"])) || null,
+            adGroupKey:
+              str(pick(r, ["adgroup id", "ad group id", "adgroup name", "ad group name"])) || null,
             sku: cleanSku(pick(r, ["sku id", "sku", "seller sku"])) || null,
             reportDate: best?.metaDate ?? null,
             views: num(pick(r, ["views"])),

@@ -220,7 +220,7 @@ export default function UploadsPage() {
         const parsed = parseWorkbookForUpload(buffer, autoType, file.name);
         const isDuplicateName = batches.some((b) => b.fileName === file.name);
         const isZeroRows = parsed.rowCount === 0;
-        const inferred = inferReportMeta(parsed as any);
+        const inferred = inferReportMeta({ ...(parsed as any), uploadType: autoType });
         const meta: Record<string, unknown> = {
           detectedType: autoType,
           sheetName: parsed.sheetName,
