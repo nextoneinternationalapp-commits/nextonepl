@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { skuCosts } from "@/db/schema";
 import { normalizeSiblingBase } from "@/lib/cost-shortcuts";
+import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export async function POST(req: Request) {
   try {
@@ -69,6 +70,7 @@ export async function POST(req: Request) {
       }
     }
 
+    invalidateAccountRawCache(targetAccountId);
     return NextResponse.json({ ok: true, updatedCount: updates.length });
   } catch (err) {
     return NextResponse.json(

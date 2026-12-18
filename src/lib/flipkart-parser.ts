@@ -199,6 +199,12 @@ const KNOWN_HEADER_KEYWORDS = new Set([
   "packaging cost",
   "invoice amount",
   "invoice date",
+  "customer s delivery state",
+  "customer s delivery pincode",
+  "return status",
+  "return type",
+  "return id",
+  "buyer invoice date",
 ]);
 
 function pick(normRow: Record<string, unknown>, aliases: string[]): unknown {
@@ -388,13 +394,12 @@ export function detectUploadTypeFromWorkbook(
       return false;
     });
 
+  // Strictly require true payment settlement/fee markers for "payments" (never misclassify Sales Report or Returns Report as cash settlement!)
   if (
     hasAny([
       "bank settlement value",
       "settlement value",
       "neft id",
-      "final invoice amount",
-      "event type",
       "commission fee",
       "fixed fee",
       "total tcs deducted",
@@ -413,16 +418,29 @@ export function detectUploadTypeFromWorkbook(
     return "cost_sheet";
   }
 
-  if (hasAny(["order item id", "order id"]) && hasAny(["order item status", "order date"])) {
+  if (
+    hasAny(["order item id", "order id"]) &&
+    hasAny([
+      "order item status",
+      "order status",
+      "order date",
+      "buyer invoice date",
+      "invoice date",
+      "return id",
+      "return type",
+      "return status",
+    ])
+  ) {
     return "orders";
   }
 
   const lower = fileName.toLowerCase();
   if (lower.includes("pca") || lower.includes("pal") || lower.includes("ads"))
     return "ads";
-  if (lower.includes("payment") || lower.includes("sales") || lower.includes("settle"))
+  if (lower.includes("payment") || lower.includes("settle"))
     return "payments";
-  if (lower.includes("order")) return "orders";
+  if (lower.includes("order") || lower.includes("sales") || lower.includes("return"))
+    return "orders";
   if (lower.includes("cost")) return "cost_sheet";
   return fallbackType;
 }
@@ -482,25 +500,54 @@ export function parseWorkbookForUpload(
 
     const orders: NormalizedOrder[] = (best?.normRows ?? [])
       .filter((r) => cleanOrderItemId(pick(r, ["order item id"])) !== "")
-      .map((r) => ({
-        orderId: str(pick(r, ["order id"])),
-        orderItemId: cleanOrderItemId(pick(r, ["order item id"])),
-        sku: cleanSku(pick(r, ["sku", "seller sku", "sku id"])),
-        orderDate: normalizeDate(pick(r, ["order date", "dispatch date"])),
-        status: str(
-          pick(r, ["order item status", "order status", "status"]) ?? "DELIVERED"
-        ).toUpperCase(),
-        quantity: Math.max(1, num(pick(r, ["quantity", "item quantity"]) ?? 1)),
-        grossSales: num(pick(r, ["gross sales", "selling price", "invoice amount"]) ?? 0),
-        returnSales: 0,
-        offerAmount: 0,
-        sellerOfferShare: 0,
-        fulfilmentSource:
-          str(pick(r, ["fulfilment source", "fulfilment type", "fulfillment type"])) ||
-          null,
-        state: str(pick(r, ["state", "delivery state"])) || null,
-        pincode: str(pick(r, ["pincode", "delivery pincode"])) || null,
-      }));
+      .map((r) => {
+        const rawOrderStatus = str(
+          r["order item status"] ?? r["order status"] ?? r["status"] ?? ""
+        )
+          .toUpperCase()
+          .replace(/\s+/g, "_");
+        const returnType = str(pick(r, ["return type", "event sub type"])).toLowerCase();
+        const returnStatus = str(pick(r, ["return status", "item return status"])).toLowerCase();
+        let resolvedStatus = rawOrderStatus;
+        if (!resolvedStatus) {
+          if (returnStatus.includes("requested") || returnStatus.includes("approved") || returnStatus.includes("pickup") || returnStatus.includes("in transit")) {
+            resolvedStatus = "RETURN_REQUESTED";
+          } else if (returnType.includes("rto") || returnType.includes("courier return") || returnType.includes("logistics return")) {
+            resolvedStatus = "RTO";
+          } else if (returnType.includes("return") || returnType.includes("rvp") || returnStatus.includes("completed") || returnStatus.includes("returned")) {
+            resolvedStatus = "RETURNED";
+          } else {
+            resolvedStatus = "DELIVERED";
+          }
+        } else if (resolvedStatus.includes("RETURN_REQUEST") || resolvedStatus.includes("RETURN_APPROVED")) {
+          resolvedStatus = "RETURN_REQUESTED";
+        } else if (resolvedStatus.includes("LOGISTICS_RETURN")) {
+          resolvedStatus = "RTO";
+        }
+        return {
+          orderId: str(pick(r, ["order id"])),
+          orderItemId: cleanOrderItemId(pick(r, ["order item id"])),
+          sku: cleanSku(pick(r, ["sku", "seller sku", "sku id"])),
+          orderDate: normalizeDate(
+            pick(r, ["order date", "dispatch date", "buyer invoice date", "invoice date", "return requested date", "return approval date"])
+          ),
+          status: resolvedStatus,
+          quantity: Math.max(1, num(pick(r, ["quantity", "item quantity"]) ?? 1)),
+          grossSales: Math.max(
+            0,
+            num(pick(r, ["gross sales", "selling price", "final invoice amount", "buyer invoice amount", "invoice amount"]) ?? 0)
+          ),
+          returnSales: 0,
+          offerAmount: 0,
+          sellerOfferShare: 0,
+          fulfilmentSource:
+            str(pick(r, ["is shopsy order", "shopsy order"])).toLowerCase() === "yes"
+              ? "Shopsy"
+              : str(pick(r, ["fulfilment source", "fulfilment type", "fulfillment type"])) || null,
+          state: str(pick(r, ["customer s delivery state", "delivery state", "buyer state", "state"])) || null,
+          pincode: str(pick(r, ["customer s delivery pincode", "delivery pincode", "buyer pincode", "pincode"])) || null,
+        };
+      });
 
     return {
       sheetName: best?.sheetName ?? wb.SheetNames[0],

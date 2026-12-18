@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { eq, and, asc } from "drizzle-orm";
 import { getDb } from "@/db";
 import { skuAliases } from "@/db/schema";
+import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export async function GET(req: Request) {
   try {
@@ -60,6 +61,7 @@ export async function POST(req: Request) {
         updatedAt: now,
       });
     }
+    invalidateAccountRawCache(accountId);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(
@@ -79,6 +81,7 @@ export async function DELETE(req: Request) {
     }
     const db = getDb();
     await db.delete(skuAliases).where(and(eq(skuAliases.accountId, accountId), eq(skuAliases.aliasSku, aliasSku)));
+    invalidateAccountRawCache(accountId);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

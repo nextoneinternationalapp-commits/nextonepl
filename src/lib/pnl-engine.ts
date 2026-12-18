@@ -126,7 +126,84 @@ function normOrderItemId(val: string | null | undefined): string {
     .trim();
 }
 
-export async function fetchAccountRawData(accountId: string) {
+const RAW_CACHE_TTL_MS = 25_000;
+type RawAccountData = {
+  allRawOrders: {
+    id: string;
+    accountId: string;
+    batchId: string;
+    orderId: string;
+    orderItemId: string;
+    sku: string;
+    orderDate: string;
+    status: string;
+    quantity: number;
+    grossSales: number;
+    returnSales: number;
+    offerAmount: number;
+    sellerOfferShare: number;
+    fulfilmentSource: string | null;
+    state: string | null;
+    pincode: string | null;
+  }[];
+  allRawSettlements: {
+    id: string;
+    accountId: string;
+    batchId: string;
+    orderItemId: string;
+    orderId: string | null;
+    settlementDate: string | null;
+    settlementValue: number;
+    saleAmount: number;
+    refundAmount: number;
+    totalOfferAmount: number;
+    myShare: number;
+    customerAddons: number;
+    offerAdjustments: number;
+    marketplaceFee: number;
+    commissionFee: number;
+    fixedFee: number;
+    collectionFee: number;
+    shippingFee: number;
+    reverseShippingFee: number;
+    gstOnFees: number;
+    tcs: number;
+    tds: number;
+    claimPayment: number;
+    chargedWeightGrams: number | null;
+  }[];
+  costRows: (typeof skuCosts.$inferSelect)[];
+  allAdRows: {
+    id: string;
+    accountId: string;
+    batchId: string;
+    reportType: string;
+    campaignName: string | null;
+    sku: string | null;
+    reportDate: string | null;
+    views: number;
+    clicks: number;
+    unitsSold: number;
+    adSpend: number;
+    adRevenue: number;
+    adGstCredit: number;
+  }[];
+  aliasRows: (typeof skuAliases.$inferSelect)[];
+  allAdjustments: (typeof fkAccountAdjustments.$inferSelect)[];
+};
+
+const rawDataCache = new Map<string, { ts: number; data: RawAccountData }>();
+
+export function invalidateAccountRawCache(accountId?: string) {
+  if (!accountId) rawDataCache.clear();
+  else rawDataCache.delete(accountId);
+}
+
+export async function fetchAccountRawData(accountId: string): Promise<RawAccountData> {
+  const hit = rawDataCache.get(accountId);
+  if (hit && Date.now() - hit.ts < RAW_CACHE_TTL_MS) {
+    return hit.data;
+  }
   const db = getDb();
   // Alias table may not exist on an older deployment DB; never break the P&L because of it.
   const loadAliases = async () => {
@@ -146,15 +223,83 @@ export async function fetchAccountRawData(accountId: string) {
       return [];
     }
   };
+  // Select only required columns (skip unused rawJson blobs to keep Turso transfer & memory fast)
   const [allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments] = await Promise.all([
-    db.select().from(orders).where(eq(orders.accountId, accountId)),
-    db.select().from(settlements).where(eq(settlements.accountId, accountId)),
+    db
+      .select({
+        id: orders.id,
+        accountId: orders.accountId,
+        batchId: orders.batchId,
+        orderId: orders.orderId,
+        orderItemId: orders.orderItemId,
+        sku: orders.sku,
+        orderDate: orders.orderDate,
+        status: orders.status,
+        quantity: orders.quantity,
+        grossSales: orders.grossSales,
+        returnSales: orders.returnSales,
+        offerAmount: orders.offerAmount,
+        sellerOfferShare: orders.sellerOfferShare,
+        fulfilmentSource: orders.fulfilmentSource,
+        state: orders.state,
+        pincode: orders.pincode,
+      })
+      .from(orders)
+      .where(eq(orders.accountId, accountId)),
+    db
+      .select({
+        id: settlements.id,
+        accountId: settlements.accountId,
+        batchId: settlements.batchId,
+        orderItemId: settlements.orderItemId,
+        orderId: settlements.orderId,
+        settlementDate: settlements.settlementDate,
+        settlementValue: settlements.settlementValue,
+        saleAmount: settlements.saleAmount,
+        refundAmount: settlements.refundAmount,
+        totalOfferAmount: settlements.totalOfferAmount,
+        myShare: settlements.myShare,
+        customerAddons: settlements.customerAddons,
+        offerAdjustments: settlements.offerAdjustments,
+        marketplaceFee: settlements.marketplaceFee,
+        commissionFee: settlements.commissionFee,
+        fixedFee: settlements.fixedFee,
+        collectionFee: settlements.collectionFee,
+        shippingFee: settlements.shippingFee,
+        reverseShippingFee: settlements.reverseShippingFee,
+        gstOnFees: settlements.gstOnFees,
+        tcs: settlements.tcs,
+        tds: settlements.tds,
+        claimPayment: settlements.claimPayment,
+        chargedWeightGrams: settlements.chargedWeightGrams,
+      })
+      .from(settlements)
+      .where(eq(settlements.accountId, accountId)),
     db.select().from(skuCosts).where(eq(skuCosts.accountId, accountId)),
-    db.select().from(adsReports).where(eq(adsReports.accountId, accountId)),
+    db
+      .select({
+        id: adsReports.id,
+        accountId: adsReports.accountId,
+        batchId: adsReports.batchId,
+        reportType: adsReports.reportType,
+        campaignName: adsReports.campaignName,
+        sku: adsReports.sku,
+        reportDate: adsReports.reportDate,
+        views: adsReports.views,
+        clicks: adsReports.clicks,
+        unitsSold: adsReports.unitsSold,
+        adSpend: adsReports.adSpend,
+        adRevenue: adsReports.adRevenue,
+        adGstCredit: adsReports.adGstCredit,
+      })
+      .from(adsReports)
+      .where(eq(adsReports.accountId, accountId)),
     loadAliases(),
     loadAdjustments(),
   ]);
-  return { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments };
+  const data: RawAccountData = { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments };
+  rawDataCache.set(accountId, { ts: Date.now(), data });
+  return data;
 }
 
 export async function computeAccountPnl(
@@ -419,6 +564,7 @@ export async function computeAccountPnl(
     string,
     { month: string; netSales: number; netProfit: number }
   >();
+  const seenItemsPerPayoutMonth = new Map<string, Set<string>>();
   let totalActiveOrders = 0;
   let settledOrders = 0;
   let pendingOrders = 0;
@@ -481,7 +627,12 @@ export async function computeAccountPnl(
             count: 0,
             amount: 0,
           };
-          prevPm.count += 1;
+          const seenMo = seenItemsPerPayoutMonth.get(pm.month) ?? new Set<string>();
+          if (!seenMo.has(itemKey)) {
+            seenMo.add(itemKey);
+            seenItemsPerPayoutMonth.set(pm.month, seenMo);
+            prevPm.count += 1;
+          }
           prevPm.amount += pm.amount;
           payoutMonthMap.set(pm.month, prevPm);
         }

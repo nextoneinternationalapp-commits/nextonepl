@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { orders, skuCosts } from "@/db/schema";
+import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export async function POST(req: Request) {
   try {
@@ -60,6 +61,7 @@ export async function POST(req: Request) {
       }
     }
 
+    invalidateAccountRawCache(accountId);
     return NextResponse.json({
       ok: true,
       added: missing.length,

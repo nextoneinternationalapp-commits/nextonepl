@@ -265,6 +265,11 @@ export default function PnlPage() {
   const [reconciliation, setReconciliation] = useState<ReconciliationRow[]>([]);
   const [profitStatus, setProfitStatus] = useState<ProfitStatus | null>(null);
   const [pnlSummary, setPnlSummary] = useState<PnlSummary | null>(null);
+  const [quickCostSku, setQuickCostSku] = useState<string | null>(null);
+  const [quickProductCost, setQuickProductCost] = useState("");
+  const [quickPackagingCost, setQuickPackagingCost] = useState("0");
+  const [quickGstPct, setQuickGstPct] = useState("18");
+  const [savingQuickCost, setSavingQuickCost] = useState(false);
   const [syncingMonth, setSyncingMonth] = useState(false);
   const pnlCacheRef = useRef<Map<string, any>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
@@ -885,30 +890,126 @@ export default function PnlPage() {
         <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
       )}
 
-      {/* Uncosted SKUs quick list */}
+      {/* Uncosted SKUs quick list with 1-click inline Quick Cost entry */}
       {hasData && (() => {
-        const uncostedAll = Array.from(
-          new Set(rows.filter((r) => r.cogs === null).map((r) => r.sku))
-        );
+        const uncostedRows = rows
+          .filter((r) => r.cogs === null)
+          .sort((a, b) => (b.netSales ?? 0) - (a.netSales ?? 0));
+        const uncostedAll = Array.from(new Set(uncostedRows.map((r) => r.sku)));
         if (uncostedAll.length === 0) return null;
+
+        const handleQuickSave = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!selectedAccountId || !quickCostSku || savingQuickCost) return;
+          const pCost = Number(quickProductCost);
+          if (!Number.isFinite(pCost) || pCost <= 0) return;
+          setSavingQuickCost(true);
+          try {
+            const res = await fetch("/api/cost-sheet", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                accountId: selectedAccountId,
+                items: [
+                  {
+                    sku: quickCostSku,
+                    productCost: pCost,
+                    packagingCost: Number(quickPackagingCost || 0),
+                    sellingGstPct: Number(quickGstPct || 18),
+                    purchaseGstPct: Number(quickGstPct || 18),
+                    packagingGstPct: 18,
+                  },
+                ],
+              }),
+            });
+            if (res.ok) {
+              pnlCacheRef.current.clear();
+              setQuickCostSku(null);
+              setQuickProductCost("");
+              await loadPnl();
+            }
+          } finally {
+            setSavingQuickCost(false);
+          }
+        };
+
         return (
-          <div className="mt-3 glass-panel rounded-2xl px-4 py-3 text-xs">
-            <div className="font-bold text-slate-800">
-              Uncosted SKUs ({uncostedAll.length}) - fill these in the cost sheet for verified profit
+          <div className="mt-3 glass-panel rounded-2xl px-4 py-3 text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-800">
+                Uncosted SKUs ({uncostedAll.length}) — sorted by highest sales; click any SKU for 1-click Quick Cost
+              </div>
             </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {uncostedAll.slice(0, 20).map((sku) => (
-                <span
+                <button
                   key={sku}
-                  className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 font-mono text-[10px] text-amber-800"
+                  type="button"
+                  onClick={() => {
+                    setQuickCostSku(sku);
+                    setQuickProductCost("");
+                  }}
+                  className={cn(
+                    "rounded-lg border px-2 py-0.5 font-mono text-[10px] transition cursor-pointer",
+                    quickCostSku === sku
+                      ? "bg-violet-600 border-violet-600 text-white font-bold"
+                      : "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                  )}
                 >
                   {sku}
-                </span>
+                </button>
               ))}
               {uncostedAll.length > 20 && (
                 <span className="text-[10px] text-slate-500">+{uncostedAll.length - 20} more</span>
               )}
             </div>
+            {quickCostSku && (
+              <form onSubmit={handleQuickSave} className="flex flex-wrap items-center gap-2 rounded-xl bg-violet-50/80 border border-violet-200 p-2.5">
+                <span className="font-mono font-bold text-violet-900 text-[11px]">{quickCostSku}</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={quickProductCost}
+                  onChange={(e) => setQuickProductCost(e.target.value)}
+                  placeholder="Product Cost ₹"
+                  className="w-28 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-xs font-semibold outline-none focus:border-violet-500"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={quickPackagingCost}
+                  onChange={(e) => setQuickPackagingCost(e.target.value)}
+                  placeholder="Packing ₹"
+                  className="w-24 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-xs font-semibold outline-none focus:border-violet-500"
+                />
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={quickGstPct}
+                  onChange={(e) => setQuickGstPct(e.target.value)}
+                  placeholder="GST %"
+                  className="w-20 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-xs font-semibold outline-none focus:border-violet-500"
+                />
+                <button
+                  type="submit"
+                  disabled={savingQuickCost}
+                  className="rounded-lg bg-violet-600 hover:bg-violet-700 text-white px-3 py-1 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                >
+                  {savingQuickCost ? "Saving..." : "Save & Recalculate"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickCostSku(null)}
+                  className="rounded-lg text-slate-500 hover:text-slate-800 px-2 py-1 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
           </div>
         );
       })()}

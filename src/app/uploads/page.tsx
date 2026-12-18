@@ -87,6 +87,17 @@ interface BatchItem {
   metaJson?: string | null;
 }
 
+interface CoverageSummary {
+  orderMonths: { month: string; count: number }[];
+  settlementMonths: { month: string; count: number }[];
+  adMonths: { month: string; count: number }[];
+  officialPnlMonths: string[];
+  totalCostSkus: number;
+  costedSkus: number;
+  adjustmentRows: number;
+  ordersWithState: number;
+}
+
 const CHUNK_SIZE = 800;
 
 async function postChunkWithRetry(payload: Record<string, unknown>, retries = 2) {
@@ -116,15 +127,18 @@ export default function UploadsPage() {
   const [selectedType, setSelectedType] = useState<UploadType>("payments");
   const [jobs, setJobs] = useState<ParsedFileJob[]>([]);
   const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [coverage, setCoverage] = useState<CoverageSummary | null>(null);
+  const [parseProgressText, setParseProgressText] = useState<string>("");
   const [isDragging, setIsDragging] = useState(false);
   const [refreshingReports, setRefreshingReports] = useState(false);
 
   const loadBatches = useCallback(async () => {
     if (!selectedAccountId) return;
-    const res = await fetch(`/api/uploads?accountId=${selectedAccountId}`);
+    const res = await fetch(`/api/uploads?accountId=${selectedAccountId}`, { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     setBatches(data.batches ?? []);
+    setCoverage(data.coverage ?? null);
   }, [selectedAccountId]);
 
   useEffect(() => {
@@ -135,18 +149,22 @@ export default function UploadsPage() {
   const handleDeleteBatch = async (id: string) => {
     const previous = batches;
     setBatches((prev) => prev.filter((b) => b.id !== id));
-    const res = await fetch(`/api/uploads?id=${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/uploads?id=${id}&accountId=${selectedAccountId}`, { method: "DELETE" });
     if (!res.ok) {
       setBatches(previous);
+    } else {
+      await loadBatches().catch(() => {});
     }
   };
 
   const handleResetAllBatches = async () => {
     if (!selectedAccountId || batches.length === 0) return;
     const previous = batches;
+    const prevCoverage = coverage;
     importingIdsRef.current.clear();
     setIsImportingAll(false);
     setBatches([]);
+    setCoverage(null);
     setJobs([]);
     const res = await fetch(
       `/api/uploads?accountId=${selectedAccountId}&reset=true`,
@@ -154,6 +172,9 @@ export default function UploadsPage() {
     );
     if (!res.ok) {
       setBatches(previous);
+      setCoverage(prevCoverage);
+      await loadBatches().catch(() => {});
+    } else {
       await loadBatches().catch(() => {});
     }
   };
@@ -170,54 +191,59 @@ export default function UploadsPage() {
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setParsingFilesCount(files.length);
+    const fileArr = Array.from(files);
+    setParsingFilesCount(fileArr.length);
     const newJobs: ParsedFileJob[] = [];
     try {
+      for (let idx = 0; idx < fileArr.length; idx++) {
+        const file = fileArr[idx];
+        setParseProgressText(`Parsing ${idx + 1}/${fileArr.length}: ${file.name}`);
+        // Yield briefly to UI thread so dropzone progress renders smoothly across large batches
+        await new Promise((r) => setTimeout(r, 0));
+        const buffer = await file.arrayBuffer();
+        const fileHash = await sha256Hex(buffer);
+        const autoType = detectUploadTypeFromWorkbook(
+          buffer,
+          file.name,
+          detectUploadType(file.name)
+        );
+        setSelectedType(autoType);
+        const parsed = parseWorkbookForUpload(buffer, autoType, file.name);
+        const isDuplicateName = batches.some((b) => b.fileName === file.name);
+        const isZeroRows = parsed.rowCount === 0;
+        const inferred = inferReportMeta(parsed as any);
+        const meta: Record<string, unknown> = {
+          detectedType: autoType,
+          sheetName: parsed.sheetName,
+          headerRowIndex: (parsed as any).headerRowIndex,
+          rowCount: parsed.rowCount,
+          headerCount: parsed.headers.length,
+          ...inferred,
+        };
+        newJobs.push({
+          id: crypto.randomUUID(),
+          uploadType: autoType,
+          fileName: file.name,
+          sheetName: parsed.sheetName,
+          rowCount: parsed.rowCount,
+          headers: parsed.headers,
+          parsed,
+          fileHash,
+          meta,
+          status: isZeroRows ? "error" : "ready",
+          progress: 0,
+          errorMsg: isZeroRows
+            ? `0 data rows found in "${parsed.sheetName}". Check report format/headers.`
+            : isDuplicateName
+              ? "Same file name seen before (content hash will be checked on import)."
+              : undefined,
+        });
+      }
 
-    for (const file of Array.from(files)) {
-      const buffer = await file.arrayBuffer();
-      const fileHash = await sha256Hex(buffer);
-      const autoType = detectUploadTypeFromWorkbook(
-        buffer,
-        file.name,
-        detectUploadType(file.name)
-      );
-      setSelectedType(autoType);
-      const parsed = parseWorkbookForUpload(buffer, autoType, file.name);
-      const isDuplicateName = batches.some((b) => b.fileName === file.name);
-      const isZeroRows = parsed.rowCount === 0;
-      const inferred = inferReportMeta(parsed as any);
-      const meta: Record<string, unknown> = {
-        detectedType: autoType,
-        sheetName: parsed.sheetName,
-        headerRowIndex: (parsed as any).headerRowIndex,
-        rowCount: parsed.rowCount,
-        headerCount: parsed.headers.length,
-        ...inferred,
-      };
-      newJobs.push({
-        id: crypto.randomUUID(),
-        uploadType: autoType,
-        fileName: file.name,
-        sheetName: parsed.sheetName,
-        rowCount: parsed.rowCount,
-        headers: parsed.headers,
-        parsed,
-        fileHash,
-        meta,
-        status: isZeroRows ? "error" : "ready",
-        progress: 0,
-        errorMsg: isZeroRows
-          ? `0 data rows found in "${parsed.sheetName}". Check report format/headers.`
-          : isDuplicateName
-            ? "Same file name seen before (content hash will be checked on import)."
-            : undefined,
-      });
-    }
-
-    setJobs((prev) => [...newJobs, ...prev]);
+      setJobs((prev) => [...newJobs, ...prev]);
     } finally {
       setParsingFilesCount(0);
+      setParseProgressText("");
     }
   };
 
@@ -253,27 +279,33 @@ export default function UploadsPage() {
         totalChunks = Math.max(1, Math.ceil(p.orders.length / CHUNK_SIZE));
         for (let i = 0; i < totalChunks; i++) {
           const chunk = p.orders.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-          const res = await fetch("/api/uploads/ingest", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              accountId: selectedAccountId,
-              uploadType: "orders",
-              fileName: job.fileName,
-              batchId,
-              totalRows: p.orders.length,
-              isFirstChunk: i === 0,
-              fileHash: job.fileHash,
-              meta: job.meta,
-              orders: chunk,
-            }),
+          const res = await postChunkWithRetry({
+            accountId: selectedAccountId,
+            uploadType: "orders",
+            fileName: job.fileName,
+            batchId,
+            totalRows: p.orders.length,
+            isFirstChunk: i === 0,
+            fileHash: job.fileHash,
+            meta: job.meta,
+            orders: chunk,
           });
-          const payload = await res.json().catch(()=> ({}));
-          if (!res.ok) throw new Error(payload.error || "Chunk upload failed");
+          const payload = await res.json().catch(() => ({}));
           if (payload.duplicate) {
-            setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
-          setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
-          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+            setBatches((prev) => prev.map((b) => (b.id === batchId ? { ...b, status: "duplicate" } : b)));
+            setJobs((prev) =>
+              prev.map((j) =>
+                j.id === job.id
+                  ? {
+                      ...j,
+                      status: "duplicate",
+                      progress: 100,
+                      errorMsg: payload.message || "Duplicate file content skipped",
+                      importStats: payload.stats,
+                    }
+                  : j
+              )
+            );
             await loadBatches();
             return;
           }
@@ -293,37 +325,35 @@ export default function UploadsPage() {
         totalChunks = Math.max(1, Math.ceil(maxLen / CHUNK_SIZE));
 
         for (let i = 0; i < totalChunks; i++) {
-          const res = await fetch("/api/uploads/ingest", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              accountId: selectedAccountId,
-              uploadType: "payments",
-              fileName: job.fileName,
-              batchId,
-              totalRows: settlements.length,
-              isFirstChunk: i === 0,
-              fileHash: job.fileHash,
-              meta: job.meta,
-              salesOrders: salesOrders.slice(
-                i * CHUNK_SIZE,
-                (i + 1) * CHUNK_SIZE
-              ),
-              settlements: settlements.slice(
-                i * CHUNK_SIZE,
-                (i + 1) * CHUNK_SIZE
-              ),
-              accountAdjustments: accountAdjustments.slice(
-                i * CHUNK_SIZE,
-                (i + 1) * CHUNK_SIZE
-              ),
-            }),
+          const res = await postChunkWithRetry({
+            accountId: selectedAccountId,
+            uploadType: "payments",
+            fileName: job.fileName,
+            batchId,
+            totalRows: settlements.length,
+            isFirstChunk: i === 0,
+            fileHash: job.fileHash,
+            meta: job.meta,
+            salesOrders: salesOrders.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+            settlements: settlements.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+            accountAdjustments: accountAdjustments.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
           });
-          const payload = await res.json().catch(()=> ({}));
-          if (!res.ok) throw new Error(payload.error || "Chunk upload failed");
+          const payload = await res.json().catch(() => ({}));
           if (payload.duplicate) {
-            setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
-          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+            setBatches((prev) => prev.map((b) => (b.id === batchId ? { ...b, status: "duplicate" } : b)));
+            setJobs((prev) =>
+              prev.map((j) =>
+                j.id === job.id
+                  ? {
+                      ...j,
+                      status: "duplicate",
+                      progress: 100,
+                      errorMsg: payload.message || "Duplicate file content skipped",
+                      importStats: payload.stats,
+                    }
+                  : j
+              )
+            );
             await loadBatches();
             return;
           }
@@ -339,26 +369,33 @@ export default function UploadsPage() {
         totalChunks = Math.max(1, Math.ceil(p.ads.length / CHUNK_SIZE));
         for (let i = 0; i < totalChunks; i++) {
           const chunk = p.ads.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-          const res = await fetch("/api/uploads/ingest", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              accountId: selectedAccountId,
-              uploadType: "ads",
-              fileName: job.fileName,
-              batchId,
-              totalRows: p.ads.length,
-              isFirstChunk: i === 0,
-              fileHash: job.fileHash,
-              meta: job.meta,
-              ads: chunk,
-            }),
+          const res = await postChunkWithRetry({
+            accountId: selectedAccountId,
+            uploadType: "ads",
+            fileName: job.fileName,
+            batchId,
+            totalRows: p.ads.length,
+            isFirstChunk: i === 0,
+            fileHash: job.fileHash,
+            meta: job.meta,
+            ads: chunk,
           });
-          const payload = await res.json().catch(()=> ({}));
-          if (!res.ok) throw new Error(payload.error || "Chunk upload failed");
+          const payload = await res.json().catch(() => ({}));
           if (payload.duplicate) {
-            setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
-          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+            setBatches((prev) => prev.map((b) => (b.id === batchId ? { ...b, status: "duplicate" } : b)));
+            setJobs((prev) =>
+              prev.map((j) =>
+                j.id === job.id
+                  ? {
+                      ...j,
+                      status: "duplicate",
+                      progress: 100,
+                      errorMsg: payload.message || "Duplicate file content skipped",
+                      importStats: payload.stats,
+                    }
+                  : j
+              )
+            );
             await loadBatches();
             return;
           }
@@ -371,30 +408,37 @@ export default function UploadsPage() {
           );
         }
       } else if (job.uploadType === "cost_sheet" && "costs" in p && p.costs) {
-        const res = await fetch("/api/uploads/ingest", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            accountId: selectedAccountId,
-            uploadType: "cost_sheet",
-            fileName: job.fileName,
-            batchId,
-            totalRows: p.costs.length,
-            isFirstChunk: true,
-            fileHash: job.fileHash,
-            meta: job.meta,
-            costs: p.costs,
-          }),
+        const res = await postChunkWithRetry({
+          accountId: selectedAccountId,
+          uploadType: "cost_sheet",
+          fileName: job.fileName,
+          batchId,
+          totalRows: p.costs.length,
+          isFirstChunk: true,
+          fileHash: job.fileHash,
+          meta: job.meta,
+          costs: p.costs,
         });
-        const payload = await res.json().catch(()=> ({}));
-        if (!res.ok) throw new Error(payload.error || "Cost sheet import failed");
+        const payload = await res.json().catch(() => ({}));
         if (payload.duplicate) {
-          setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "duplicate" } : b));
-          setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, status: "duplicate", progress: 100, errorMsg: payload.message || "Duplicate file content skipped", importStats: payload.stats } : j));
+          setBatches((prev) => prev.map((b) => (b.id === batchId ? { ...b, status: "duplicate" } : b)));
+          setJobs((prev) =>
+            prev.map((j) =>
+              j.id === job.id
+                ? {
+                    ...j,
+                    status: "duplicate",
+                    progress: 100,
+                    errorMsg: payload.message || "Duplicate file content skipped",
+                    importStats: payload.stats,
+                  }
+                : j
+            )
+          );
           await loadBatches();
           return;
         }
-        setJobs((prev)=>prev.map((j)=> j.id===job.id ? { ...j, progress: 100, importStats: payload.stats || j.importStats } : j));
+        setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, progress: 100, importStats: payload.stats || j.importStats } : j)));
       }
 
       setBatches((prev)=>prev.map((b)=> b.id===batchId ? { ...b, status: "imported", rowCount: job.rowCount } : b));
@@ -460,13 +504,17 @@ export default function UploadsPage() {
     if (isImportingAll) return;
     setIsImportingAll(true);
     try {
-      const queue = jobsRef.current.filter(
-        (j) => j.status === "ready" && !importingIdsRef.current.has(j.id)
-      );
-      if (queue.length > 0) {
-        await runWithConcurrency(queue, 4, async (job) => {
-          await importJobToTursoRef.current(job);
-        });
+      // Deterministic import order ensures Orders rows exist before Payments & Ads enrich/link them
+      const tierOrder: UploadType[] = ["orders", "payments", "ads", "cost_sheet"];
+      for (const tier of tierOrder) {
+        const tierQueue = jobsRef.current.filter(
+          (j) => j.uploadType === tier && j.status === "ready" && !importingIdsRef.current.has(j.id)
+        );
+        if (tierQueue.length > 0) {
+          await runWithConcurrency(tierQueue, 4, async (job) => {
+            await importJobToTursoRef.current(job);
+          });
+        }
       }
     } finally {
       setIsImportingAll(false);
@@ -558,6 +606,56 @@ export default function UploadsPage() {
         </div>
       )}
 
+      {/* Monthly Coverage Checklist */}
+      {coverage && (coverage.orderMonths.length > 0 || coverage.settlementMonths.length > 0 || coverage.adMonths.length > 0) && (() => {
+        const orderMap = new Map(coverage.orderMonths.map((x) => [x.month, x.count]));
+        const settleMap = new Map(coverage.settlementMonths.map((x) => [x.month, x.count]));
+        const adMap = new Map(coverage.adMonths.map((x) => [x.month, x.count]));
+        const offSet = new Set(coverage.officialPnlMonths);
+        const allMo = Array.from(new Set([...orderMap.keys(), ...settleMap.keys(), ...adMap.keys(), ...offSet])).sort((a, b) => b.localeCompare(a)).slice(0, 8);
+        return (
+          <div className="glass-panel rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold text-slate-900">Monthly Data Coverage Matrix (Turso Live)</div>
+                <div className="text-[11px] text-slate-500">
+                  Cost Sheet: <span className={coverage.costedSkus > 0 ? "font-bold text-emerald-700" : "font-bold text-rose-600"}>{coverage.costedSkus}/{coverage.totalCostSkus} SKUs costed</span>
+                  {" • "}Passbook Ads/Fines rows: <span className="font-bold text-indigo-700">{coverage.adjustmentRows.toLocaleString("en-IN")}</span>
+                  {" • "}Buyer State rows: <span className={coverage.ordersWithState > 0 ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>{coverage.ordersWithState > 0 ? coverage.ordersWithState.toLocaleString("en-IN") : "0 (upload Tax Sales Report to enable State RTO)"}</span>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold bg-violet-100 text-violet-800 px-2.5 py-1 rounded-full">
+                Ordered Auto-Import: Orders → Payments → Ads
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11px]">
+                <thead className="bg-violet-50/80 text-slate-600 font-bold uppercase">
+                  <tr>
+                    <th className="px-3 py-2">Month</th>
+                    <th className="px-3 py-2 text-center">Orders Rows</th>
+                    <th className="px-3 py-2 text-center">Settled Rows</th>
+                    <th className="px-3 py-2 text-center">Ads Rows</th>
+                    <th className="px-3 py-2 text-center">Official P&amp;L (.xlsx)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-violet-100/60">
+                  {allMo.map((mo) => (
+                    <tr key={mo} className="hover:bg-white/60">
+                      <td className="px-3 py-1.5 font-bold text-slate-900">{mo}</td>
+                      <td className="px-3 py-1.5 text-center font-semibold">{orderMap.get(mo) ? <span className="text-emerald-700">✓ {orderMap.get(mo)!.toLocaleString("en-IN")}</span> : <span className="text-slate-400">—</span>}</td>
+                      <td className="px-3 py-1.5 text-center font-semibold">{settleMap.get(mo) ? <span className="text-emerald-700">✓ {settleMap.get(mo)!.toLocaleString("en-IN")}</span> : <span className="text-amber-600">Pending</span>}</td>
+                      <td className="px-3 py-1.5 text-center font-semibold">{adMap.get(mo) ? <span className="text-emerald-700">✓ {adMap.get(mo)!.toLocaleString("en-IN")}</span> : <span className="text-slate-400">—</span>}</td>
+                      <td className="px-3 py-1.5 text-center font-semibold">{offSet.has(mo) ? <span className="text-violet-700 font-bold">✓ Uploaded</span> : <span className="text-slate-400">Optional</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Full-Width 12-Col Bento Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Left 7 Cols: Type Selector + Dropzone */}
@@ -648,7 +746,7 @@ export default function UploadsPage() {
             <div className="mt-3 flex items-center gap-3 rounded-xl border border-violet-200 bg-violet-50/90 px-4 py-3 text-xs font-semibold text-violet-800 shadow-sm">
               <Loader2 className="h-4 w-4 animate-spin text-violet-600 shrink-0" />
               <span>
-                Reading &amp; parsing {parsingFilesCount} selected file{parsingFilesCount > 1 ? "s" : ""}... Preparing rows for Turso import.
+                {parseProgressText || `Reading & parsing ${parsingFilesCount} selected file${parsingFilesCount > 1 ? "s" : ""}... Preparing rows for Turso import.`}
               </span>
             </div>
           )}

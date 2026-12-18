@@ -22,6 +22,7 @@ import {
   amzSkuCosts,
   amzInventoryLedger,
 } from "@/db/schema";
+import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export async function GET() {
   try {
@@ -117,6 +118,7 @@ export async function DELETE(req: Request) {
       db.delete(amzUploadBatches).where(eq(amzUploadBatches.accountId, id)),
       db.delete(accounts).where(eq(accounts.id, id)),
     ]);
+    invalidateAccountRawCache(id);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

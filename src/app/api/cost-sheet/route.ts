@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { eq, and, asc } from "drizzle-orm";
 import { getDb } from "@/db";
 import { skuCosts } from "@/db/schema";
+import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export async function GET(req: Request) {
   try {
@@ -119,6 +120,7 @@ export async function POST(req: Request) {
       }
     }
 
+    invalidateAccountRawCache(accountId);
     return NextResponse.json({ ok: true, count: items.length });
   } catch (err) {
     return NextResponse.json(
@@ -138,6 +140,7 @@ export async function DELETE(req: Request) {
     const db = getDb();
     if (reset && accountId) {
       await db.delete(skuCosts).where(eq(skuCosts.accountId, accountId));
+      invalidateAccountRawCache(accountId);
       return NextResponse.json({ ok: true, reset: true });
     }
 
@@ -145,6 +148,7 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Missing id" }, { status: 400 });
     }
     await db.delete(skuCosts).where(eq(skuCosts.id, id));
+    invalidateAccountRawCache(accountId ?? undefined);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

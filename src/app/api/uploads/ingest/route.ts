@@ -16,6 +16,7 @@ import type {
   NormalizedCost,
   NormalizedAccountAdjustment,
 } from "@/lib/flipkart-parser";
+import { invalidateAccountRawCache } from "@/lib/pnl-engine";
 
 export const maxDuration = 60;
 
@@ -235,6 +236,7 @@ export async function POST(req: Request) {
           let mergedStatus = prev.status;
           if (source === "orders") {
             if (nextStatus === "RTO" || nextStatus === "CANCELLED" || nextStatus === "RETURNED" || nextStatus === "RETURN") mergedStatus = o.status;
+            else if (nextStatus === "RETURN_REQUESTED" && (prevStatus === "DELIVERED" || prevStatus === "READY_TO_SHIP" || !prevStatus)) mergedStatus = o.status;
             else if (prevStatus === "READY_TO_SHIP" || !prevStatus) mergedStatus = o.status || prev.status;
             else mergedStatus = prev.status;
           } else {
@@ -267,10 +269,12 @@ export async function POST(req: Request) {
       for (let i = 0; i < toInsert.length; i += 50) {
         await db.insert(orders).values(toInsert.slice(i, i + 50)).onConflictDoNothing();
       }
-      for (let i = 0; i < toUpdate.length; i += 40) {
-        const slice = toUpdate.slice(i, i + 40);
-        for (const u of slice) {
-          await db.update(orders).set(u.patch).where(eq(orders.id, u.id));
+      for (let i = 0; i < toUpdate.length; i += 60) {
+        const slice = toUpdate.slice(i, i + 60);
+        if (slice.length > 0) {
+          await db.batch(
+            slice.map((u) => db.update(orders).set(u.patch).where(eq(orders.id, u.id))) as unknown as Parameters<typeof db.batch>[0]
+          );
         }
       }
       await ensureSkusInCostSheet(uniqueIncoming.map((o) => o.sku));
@@ -607,6 +611,7 @@ export async function POST(req: Request) {
       }
     }
 
+    invalidateAccountRawCache(accountId);
     return NextResponse.json({ ok: true, batchId, stats: chunkStats, duplicate: false });
   } catch (err) {
     return NextResponse.json(
