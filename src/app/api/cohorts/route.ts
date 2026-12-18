@@ -11,6 +11,7 @@ export async function GET(req: Request) {
       searchParams.get("dateMode") === "settlement" ? "settlement" : "order";
     const selectedMonth = searchParams.get("month") || "all";
     const settledOnly = searchParams.get("settledOnly") === "true";
+    const includeMatrix = searchParams.get("includeMatrix") !== "0";
 
     if (!accountId) {
       return NextResponse.json(
@@ -41,56 +42,67 @@ export async function GET(req: Request) {
       preloaded,
     });
 
-    // 2. Build Month-by-Month Cohort Matrix across all availableMonths (in-memory, 0 extra DB calls!)
-    const matrix = await Promise.all(
-      activeView.availableMonths.map(async (ym) => {
-        const [y, m] = ym.split("-").map(Number);
-        const lastDay = new Date(y, m, 0).getDate();
-        const mStart = `${ym}-01`;
-        const mEnd = `${ym}-${String(lastDay).padStart(2, "0")}`;
+    // 2. Build Month-by-Month Cohort Matrix across all availableMonths (in-memory, 0 extra DB calls; skipped when includeMatrix=0)
+    const matrix = includeMatrix
+      ? await Promise.all(
+          activeView.availableMonths.map(async (ym) => {
+            const [y, m] = ym.split("-").map(Number);
+            const lastDay = new Date(y, m, 0).getDate();
+            const mStart = `${ym}-01`;
+            const mEnd = `${ym}-${String(lastDay).padStart(2, "0")}`;
 
-        const res = await computeAccountPnl({
-          accountId,
-          startDate: mStart,
-          endDate: mEnd,
-          dateMode: "order",
-          adsMode: "sku",
-          settledOnly,
-          preloaded,
-        });
+            const res = await computeAccountPnl({
+              accountId,
+              startDate: mStart,
+              endDate: mEnd,
+              dateMode: "order",
+              adsMode: "sku",
+              settledOnly,
+              preloaded,
+            });
 
-        let paidSameMonth = 0;
-        let paidPlus1 = 0;
-        let paidPlus2Plus = 0;
+            let paidSameMonth = 0;
+            let paidPlus1 = 0;
+            let paidPlus2Plus = 0;
 
-        const baseIndex = y * 12 + (m - 1);
-        for (const pm of res.cohortMaturity.payoutByMonth) {
-          const [py, pmo] = pm.month.split("-").map(Number);
-          const diff = py * 12 + (pmo - 1) - baseIndex;
-          if (diff <= 0) paidSameMonth += pm.count;
-          else if (diff === 1) paidPlus1 += pm.count;
-          else paidPlus2Plus += pm.count;
-        }
+            const baseIndex = y * 12 + (m - 1);
+            for (const pm of res.cohortMaturity.payoutByMonth) {
+              const [py, pmo] = pm.month.split("-").map(Number);
+              const diff = py * 12 + (pmo - 1) - baseIndex;
+              if (diff <= 0) paidSameMonth += pm.count;
+              else if (diff === 1) paidPlus1 += pm.count;
+              else paidPlus2Plus += pm.count;
+            }
 
-        return {
-          month: ym,
-          totalOrders: res.cohortMaturity.totalActiveOrders,
-          settledOrders: res.cohortMaturity.settledOrders,
-          pendingOrders: res.cohortMaturity.pendingOrders,
-          settledPct: res.cohortMaturity.settledPct,
-          pendingExpectedGross: res.cohortMaturity.pendingExpectedGross,
-          paidSameMonth,
-          paidPlus1,
-          paidPlus2Plus,
-          netSales: res.summary.netSales,
-          netSettlement: res.summary.netSettlement,
-          adsCost: res.summary.adsCost,
-          cogs: res.summary.cogs,
-          verifiedNetProfit: res.summary.verifiedNetProfit,
-          missingCostSkus: Math.max(0, res.totalSkus - res.costedSkus),
-        };
-      })
-    );
+            return {
+              month: ym,
+              totalOrders: res.cohortMaturity.totalActiveOrders,
+              settledOrders: res.cohortMaturity.settledOrders,
+              pendingOrders: res.cohortMaturity.pendingOrders,
+              settledPct: res.cohortMaturity.settledPct,
+              pendingExpectedGross: res.cohortMaturity.pendingExpectedGross,
+              paidSameMonth,
+              paidPlus1,
+              paidPlus2Plus,
+              grossSales: res.summary.grossSales,
+              returnSales: res.summary.returnSales,
+              netSales: res.summary.netSales,
+              netSettlement: res.summary.netSettlement,
+              actualBankCash: res.summary.actualBankCash,
+              walletAdsCost: res.summary.walletAdsCost,
+              walletAdsGst: res.summary.walletAdsGst,
+              accountFines: res.summary.accountFines,
+              accountAdjustmentsTotal: res.summary.accountAdjustmentsTotal,
+              inputTaxCreditsTotal: res.summary.inputTaxCreditsTotal,
+              actualEarnings: res.summary.actualEarnings,
+              adsCost: res.summary.adsCost,
+              cogs: res.summary.cogs,
+              verifiedNetProfit: res.summary.verifiedNetProfit,
+              missingCostSkus: Math.max(0, res.totalSkus - res.costedSkus),
+            };
+          })
+        )
+      : null;
 
     const activeTopSkus = [...activeView.skuRows]
       .sort((a, b) => (b.netSales ?? 0) - (a.netSales ?? 0))

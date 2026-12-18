@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { SmartDataAlert, type DataDiagnostics } from "@/components/SmartDataAlert";
 import {
   AreaChart,
@@ -30,6 +30,8 @@ import {
   UploadCloud,
   TableProperties,
   BarChart3,
+  Landmark,
+  Receipt,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -55,6 +57,19 @@ const EMPTY_SUMMARY = {
   mpFees: 0,
   claimPayment: 0,
   netSettlement: 0,
+  walletAdsCost: 0,
+  walletAdsGst: 0,
+  accountFines: 0,
+  accountStorageRecall: 0,
+  accountNonOrderSpf: 0,
+  accountOtherCharges: 0,
+  accountAdjustmentsTotal: 0,
+  actualBankCash: 0,
+  orderTaxCredits: 0,
+  accountTaxCredits: 0,
+  inputTaxCreditsTotal: 0,
+  actualEarnings: 0,
+  hasAccountAdjustments: false,
   adsCost: 0,
   cogs: 0,
   verifiedNetProfit: 0,
@@ -97,48 +112,83 @@ export default function DashboardPage() {
     { sku: string; netSales: number; netPnl: number | null }[]
   >([]);
   const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
+  const [syncingMonth, setSyncingMonth] = useState(false);
+  const dashCacheRef = useRef<Map<string, any>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+
+  const applyDashboardPayload = useCallback(
+    (data: any) => {
+      setHasData(Boolean(data.hasData));
+      if (Array.isArray(data.availableMonths)) {
+        setAvailableMonths(data.availableMonths);
+      }
+      if (data.hasData && data.summary) {
+        setSummary({ ...EMPTY_SUMMARY, ...data.summary });
+        setCostCoveragePct(data.costCoveragePct ?? 100);
+        setTotalSkus(data.totalSkus ?? 0);
+        setMissingCostSkus(
+          Math.max(0, (data.totalSkus ?? 0) - (data.costedSkus ?? 0))
+        );
+        setSkuRows(data.skuRows ?? []);
+        setTrendData(data.trendData ?? []);
+        setCohortMaturity(data.cohortMaturity ?? null);
+        setDataDiagnostics(data.dataDiagnostics ?? null);
+      } else {
+        setSummary(EMPTY_SUMMARY);
+        setCostCoveragePct(0);
+        setTotalSkus(0);
+        setMissingCostSkus(0);
+        setSkuRows([]);
+        setTrendData([]);
+        setCohortMaturity(null);
+        setDataDiagnostics(null);
+      }
+    },
+    [setAvailableMonths]
+  );
 
   const loadDashboard = useCallback(async () => {
     if (!selectedAccountId) return;
-    setLoading(true);
+    if (abortRef.current) abortRef.current.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const cacheKey = `${selectedAccountId}|${dateQueryParams}`;
+    const cached = dashCacheRef.current.get(cacheKey);
+    if (cached) {
+      applyDashboardPayload(cached);
+      setLoading(false);
+      setSyncingMonth(true);
+    } else {
+      setLoading(true);
+      setSyncingMonth(false);
+    }
+
     try {
       const res = await fetch(
-        `/api/pnl?accountId=${selectedAccountId}&adsMode=sku${dateQueryParams}`
+        `/api/pnl?accountId=${selectedAccountId}&adsMode=sku${dateQueryParams}`,
+        { signal: ctrl.signal }
       );
       if (!res.ok) return;
       const data = await res.json();
-    setHasData(Boolean(data.hasData));
-    if (Array.isArray(data.availableMonths)) {
-      setAvailableMonths(data.availableMonths);
-    }
-    if (data.hasData && data.summary) {
-      setSummary(data.summary);
-      setCostCoveragePct(data.costCoveragePct ?? 100);
-      setTotalSkus(data.totalSkus ?? 0);
-      setMissingCostSkus(
-        Math.max(0, (data.totalSkus ?? 0) - (data.costedSkus ?? 0))
-      );
-      setSkuRows(data.skuRows ?? []);
-      setTrendData(data.trendData ?? []);
-      setCohortMaturity(data.cohortMaturity ?? null);
-      setDataDiagnostics(data.dataDiagnostics ?? null);
-    } else {
-      setSummary(EMPTY_SUMMARY);
-      setCostCoveragePct(0);
-      setTotalSkus(0);
-      setMissingCostSkus(0);
-      setSkuRows([]);
-      setTrendData([]);
-      setCohortMaturity(null);
-      setDataDiagnostics(null);
-    }
+      if (ctrl.signal.aborted) return;
+      dashCacheRef.current.set(cacheKey, data);
+      applyDashboardPayload(data);
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+        setSyncingMonth(false);
+      }
     }
-  }, [selectedAccountId, dateQueryParams, setAvailableMonths]);
+  }, [selectedAccountId, dateQueryParams, applyDashboardPayload]);
 
   useEffect(() => {
     loadDashboard();
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [loadDashboard]);
 
   const grossBase = Math.max(1, summary.grossSales);
@@ -276,10 +326,19 @@ export default function DashboardPage() {
       </FadeIn>
 
       {/* Optimistic Loading Pill */}
-      {loading && (
-        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600 animate-pulse">
-          <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
-          <span>Syncing live Turso P&amp;L &amp; Cost Sheet...</span>
+      {(loading || syncingMonth) && (
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600">
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
+            <span>
+              {syncingMonth
+                ? `Showing cached ${selectedMonthLabel} • verifying latest Turso figures...`
+                : `Loading ${selectedMonthLabel} (${dateMode === "order" ? "Order Cohort" : "Settlement Date"}) from Turso...`}
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold text-violet-600 animate-pulse">
+            Optimistic Sync
+          </span>
         </div>
       )}
 
@@ -434,12 +493,33 @@ export default function DashboardPage() {
         </FadeIn>
       )}
 
-      {/* 4 KPI Glass Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <HoverCard delay={0.06} className="p-5">
+      {/* 6 KPI Glass Cards (3x2 balanced grid: Gross Sales, Net Sales, Orders Settlement, Actual Bank Cash NEFT, Ads Spend, Net Profit) */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 transition-opacity duration-200 ${
+          loading ? "opacity-75" : "opacity-100"
+        }`}
+      >
+        <HoverCard delay={0.04} className="p-5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Net Sales
+              Gross Sales
+            </span>
+            <div className="h-9 w-9 rounded-xl bg-fuchsia-100/80 text-fuchsia-600 flex items-center justify-center">
+              <Receipt className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="mt-3 text-3xl font-extrabold text-slate-900">
+            <AnimatedNumber value={summary.grossSales} prefix="₹" />
+          </div>
+          <div className="mt-2 text-xs font-semibold text-rose-600">
+            −{formatINR(Math.abs(summary.returnSales), 0)} RTO &amp; Customer Returns
+          </div>
+        </HoverCard>
+
+        <HoverCard delay={0.07} className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Net Sales (Accounted)
             </span>
             <div className="h-9 w-9 rounded-xl bg-violet-100/80 text-violet-600 flex items-center justify-center">
               <IndianRupee className="h-4 w-4" />
@@ -457,7 +537,7 @@ export default function DashboardPage() {
         <HoverCard delay={0.1} className="p-5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Net Settlement
+              Orders Settlement (Pre-Ads)
             </span>
             <div className="h-9 w-9 rounded-xl bg-indigo-100/80 text-indigo-600 flex items-center justify-center">
               <Wallet className="h-4 w-4" />
@@ -467,11 +547,41 @@ export default function DashboardPage() {
             <AnimatedNumber value={summary.netSettlement} prefix="₹" />
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Includes ₹{summary.claimPayment.toLocaleString("en-IN")} SPF Claim Recovery
+            Includes {formatINR(summary.claimPayment, 0)} SPF Claim Recovery
           </div>
         </HoverCard>
 
-        <HoverCard delay={0.14} className="p-5">
+        <HoverCard
+          delay={0.13}
+          className="p-5 border-2 border-emerald-200/70 bg-gradient-to-br from-white/90 to-emerald-50/60"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+              Actual Bank Cash (NEFT)
+            </span>
+            <div className="h-9 w-9 rounded-xl bg-emerald-100/90 text-emerald-700 flex items-center justify-center">
+              <Landmark className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="mt-3 text-3xl font-extrabold text-emerald-800">
+            <AnimatedNumber
+              value={summary.hasAccountAdjustments ? summary.actualBankCash : summary.netSettlement}
+              prefix="₹"
+            />
+          </div>
+          <div className="mt-2 text-[11px] font-medium text-slate-600 leading-snug">
+            {summary.hasAccountAdjustments ? (
+              <>
+                After Wallet Ads ({formatINR(-summary.walletAdsCost, 0)}), Ads GST ({formatINR(-summary.walletAdsGst, 0)} ITC)
+                {summary.accountFines !== 0 ? `, Fines (${formatINR(summary.accountFines, 0)})` : ""}
+              </>
+            ) : (
+              "Re-upload payment file once to deduct Wallet Ads, Ads GST & Fines"
+            )}
+          </div>
+        </HoverCard>
+
+        <HoverCard delay={0.16} className="p-5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Total Ads Spend
@@ -484,12 +594,15 @@ export default function DashboardPage() {
             <AnimatedNumber value={summary.adsCost} prefix="₹" />
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Pro-rated strictly across active SKUs
+            SKU PLA CSV
+            {summary.walletAdsCost > 0
+              ? ` • Wallet Billed: ${formatINR(summary.walletAdsCost, 0)} ex-GST`
+              : " • Pro-rated across active SKUs"}
           </div>
         </HoverCard>
 
         <HoverCard
-          delay={0.18}
+          delay={0.19}
           className="p-5 bg-gradient-to-br from-white/85 to-violet-100/70"
         >
           <div className="flex items-center justify-between">

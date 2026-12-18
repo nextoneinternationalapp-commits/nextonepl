@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   FadeIn,
@@ -45,8 +45,17 @@ interface MatrixRow {
   paidSameMonth: number;
   paidPlus1: number;
   paidPlus2Plus: number;
+  grossSales: number;
+  returnSales: number;
   netSales: number;
   netSettlement: number;
+  actualBankCash: number;
+  walletAdsCost: number;
+  walletAdsGst: number;
+  accountFines: number;
+  accountAdjustmentsTotal: number;
+  inputTaxCreditsTotal: number;
+  actualEarnings: number;
   adsCost: number;
   cogs: number;
   verifiedNetProfit: number;
@@ -86,14 +95,36 @@ export default function CohortsPage() {
   }, [selectedMonth, availableMonths]);
 
   const [loading, setLoading] = useState(false);
+  const [syncingMonth, setSyncingMonth] = useState(false);
   const [hasData, setHasData] = useState(false);
-  const [summary, setSummary] = useState({
+  const EMPTY_COHORT_SUMMARY = {
+    grossSales: 0,
+    returnSales: 0,
     netSales: 0,
     netSettlement: 0,
+    mpFees: 0,
+    claimPayment: 0,
+    tcs: 0,
+    tds: 0,
+    taxesTotal: 0,
+    walletAdsCost: 0,
+    walletAdsGst: 0,
+    accountFines: 0,
+    accountStorageRecall: 0,
+    accountNonOrderSpf: 0,
+    accountOtherCharges: 0,
+    accountAdjustmentsTotal: 0,
+    actualBankCash: 0,
+    orderTaxCredits: 0,
+    accountTaxCredits: 0,
+    inputTaxCreditsTotal: 0,
+    actualEarnings: 0,
+    hasAccountAdjustments: false,
     adsCost: 0,
     cogs: 0,
     verifiedNetProfit: 0,
-  });
+  };
+  const [summary, setSummary] = useState(EMPTY_COHORT_SUMMARY);
   const [maturity, setMaturity] = useState({
     totalActiveOrders: 0,
     settledOrders: 0,
@@ -106,21 +137,19 @@ export default function CohortsPage() {
   const [topSkus, setTopSkus] = useState<CohortSkuItem[]>([]);
   const [dataDiagnostics, setDataDiagnostics] = useState<DataDiagnostics | null>(null);
   const [matrix, setMatrix] = useState<MatrixRow[]>([]);
+  const cacheRef = useRef<Map<string, any>>(new Map());
+  const matrixScopeRef = useRef<string>("");
+  const abortRef = useRef<AbortController | null>(null);
 
-  const loadCohorts = useCallback(async () => {
-    if (!selectedAccountId) return;
-    setLoading(true);
-    try {
-      const res = await fetch(
-        `/api/cohorts?accountId=${selectedAccountId}&month=${selectedMonth}&dateMode=${dateMode}&settledOnly=${settledOnly}`
-      );
-      if (!res.ok) return;
-      const data = await res.json();
+  const applyCohortPayload = useCallback(
+    (data: any) => {
       setHasData(Boolean(data.hasData));
       if (Array.isArray(data.availableMonths)) {
         setAvailableMonths(data.availableMonths);
       }
-      if (data.activeSummary) setSummary(data.activeSummary);
+      if (data.activeSummary) {
+        setSummary((prev) => ({ ...prev, ...data.activeSummary }));
+      }
       if (data.activeMaturity) {
         setMaturity({
           ...data.activeMaturity,
@@ -130,14 +159,61 @@ export default function CohortsPage() {
       setMissingCostSkus(data.activeMissingCostSkus ?? 0);
       setTopSkus(data.activeTopSkus ?? []);
       setDataDiagnostics(data.dataDiagnostics ?? null);
-      setMatrix(data.matrix ?? []);
-    } finally {
+      if (Array.isArray(data.matrix)) {
+        setMatrix(data.matrix);
+      }
+    },
+    [setAvailableMonths]
+  );
+
+  const loadCohorts = useCallback(async () => {
+    if (!selectedAccountId) return;
+    if (abortRef.current) abortRef.current.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const matrixScope = `${selectedAccountId}|${dateMode}|${settledOnly}`;
+    const needMatrix = matrixScopeRef.current !== matrixScope || matrix.length === 0;
+    const key = `${matrixScope}|${selectedMonth}`;
+    const cached = cacheRef.current.get(key);
+
+    if (cached) {
+      applyCohortPayload(cached);
       setLoading(false);
+      setSyncingMonth(true);
+    } else {
+      setLoading(true);
+      setSyncingMonth(false);
     }
-  }, [selectedAccountId, selectedMonth, dateMode, settledOnly, setAvailableMonths]);
+
+    try {
+      const res = await fetch(
+        `/api/cohorts?accountId=${selectedAccountId}&month=${selectedMonth}&dateMode=${dateMode}&settledOnly=${settledOnly}&includeMatrix=${needMatrix ? "1" : "0"}`,
+        { signal: ctrl.signal }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      if (ctrl.signal.aborted) return;
+      if (Array.isArray(data.matrix)) {
+        matrixScopeRef.current = matrixScope;
+      }
+      cacheRef.current.set(key, data);
+      applyCohortPayload(data);
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
+    } finally {
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+        setSyncingMonth(false);
+      }
+    }
+  }, [selectedAccountId, selectedMonth, dateMode, settledOnly, matrix.length, applyCohortPayload]);
 
   useEffect(() => {
     loadCohorts();
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [loadCohorts]);
 
   const marginPct =
@@ -377,6 +453,23 @@ export default function CohortsPage() {
         </div>
       </HoverCard>
 
+      {/* Optimistic Sync Banner on Month Switch */}
+      {(loading || syncingMonth) && (
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600">
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
+            <span>
+              {syncingMonth
+                ? `Loaded cached ${selectedMonthLabel} • verifying latest Turso figures...`
+                : `Switching to ${selectedMonthLabel} (${dateMode === "order" ? "Order Cohort" : "Settlement Date"})...`}
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold text-violet-600 animate-pulse">
+            Optimistic UI
+          </span>
+        </div>
+      )}
+
       {/* Selected Month Diagnostics & Issue Detector */}
       {hasData && (
         <SmartDataAlert diagnostics={dataDiagnostics} monthLabel={selectedMonthLabel} />
@@ -444,46 +537,99 @@ export default function CohortsPage() {
           colorClass="bg-gradient-to-r from-violet-600 to-emerald-500"
         />
 
-        {/* Cohort P&L KPIs */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
+        {/* Cohort P&L KPIs (includes Gross Sales, Actual Bank Cash NEFT, and Flipkart-style Actual Earnings) */}
+        <div
+          className={`grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5 pt-2 transition-opacity duration-200 ${
+            loading ? "opacity-70" : "opacity-100"
+          }`}
+        >
+          <div className="rounded-xl glass-subtle p-3">
+            <div className="text-[10px] font-bold uppercase text-slate-400">
+              Gross Sales
+            </div>
+            <div className="text-base sm:text-lg font-extrabold text-slate-900 mt-1">
+              <AnimatedNumber value={summary.grossSales} prefix="₹" />
+            </div>
+            <div className="text-[10px] text-rose-600 font-semibold mt-0.5 truncate">
+              −{formatINR(Math.abs(summary.returnSales), 0)} ret/RTO
+            </div>
+          </div>
           <div className="rounded-xl glass-subtle p-3">
             <div className="text-[10px] font-bold uppercase text-slate-400">
               Net Sales
             </div>
-            <div className="text-lg font-extrabold text-slate-900 mt-1">
+            <div className="text-base sm:text-lg font-extrabold text-slate-900 mt-1">
               <AnimatedNumber value={summary.netSales} prefix="₹" />
             </div>
+            <div className="text-[10px] text-slate-400 font-medium mt-0.5">
+              Accounted price
+            </div>
           </div>
           <div className="rounded-xl glass-subtle p-3">
             <div className="text-[10px] font-bold uppercase text-slate-400">
-              Net Settlement
+              Orders Payout
             </div>
-            <div className="text-lg font-extrabold text-indigo-700 mt-1">
+            <div className="text-base sm:text-lg font-extrabold text-indigo-700 mt-1">
               <AnimatedNumber value={summary.netSettlement} prefix="₹" />
             </div>
+            <div className="text-[10px] text-slate-400 font-medium mt-0.5">
+              Before Wallet Ads
+            </div>
+          </div>
+          <div className="rounded-xl glass-subtle p-3 border border-emerald-200/80 bg-emerald-50/40">
+            <div className="text-[10px] font-bold uppercase text-emerald-700">
+              Bank Cash (NEFT)
+            </div>
+            <div className="text-base sm:text-lg font-extrabold text-emerald-700 mt-1">
+              <AnimatedNumber
+                value={summary.hasAccountAdjustments ? summary.actualBankCash : summary.netSettlement}
+                prefix="₹"
+              />
+            </div>
+            <div className="text-[10px] text-slate-500 font-medium mt-0.5 truncate">
+              {summary.hasAccountAdjustments
+                ? `After ${formatINR(summary.accountAdjustmentsTotal, 0)}`
+                : "Needs payment sheet"}
+            </div>
+          </div>
+          <div className="rounded-xl glass-subtle p-3 border border-violet-200/80 bg-violet-50/45">
+            <div className="text-[10px] font-bold uppercase text-violet-700">
+              Actual Earnings
+            </div>
+            <div className="text-base sm:text-lg font-extrabold text-violet-700 mt-1">
+              <AnimatedNumber value={summary.actualEarnings} prefix="₹" />
+            </div>
+            <div className="text-[10px] text-violet-600 font-semibold mt-0.5 truncate">
+              +{formatINR(summary.inputTaxCreditsTotal, 0)} ITC/TDS
+            </div>
           </div>
           <div className="rounded-xl glass-subtle p-3">
             <div className="text-[10px] font-bold uppercase text-slate-400">
-              Ads Spend
+              Ads Spend (CSV)
             </div>
-            <div className="text-lg font-extrabold text-amber-600 mt-1">
+            <div className="text-base sm:text-lg font-extrabold text-amber-600 mt-1">
               <AnimatedNumber value={summary.adsCost} prefix="₹" />
+            </div>
+            <div className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">
+              {summary.walletAdsCost > 0
+                ? `Wallet: ${formatINR(summary.walletAdsCost, 0)}`
+                : "PLA/PCA CSV"}
             </div>
           </div>
           <div className="rounded-xl glass-subtle p-3">
             <div className="text-[10px] font-bold uppercase text-slate-400">
               COGS
             </div>
-            <div className="text-lg font-extrabold text-slate-700 mt-1">
+            <div className="text-base sm:text-lg font-extrabold text-slate-700 mt-1">
               <AnimatedNumber value={summary.cogs} prefix="₹" />
             </div>
           </div>
           <div className="rounded-xl glass-subtle p-3 bg-gradient-to-br from-white to-emerald-50/70">
             <div className="text-[10px] font-bold uppercase text-emerald-700">
-              Verified Net P&amp;L ({marginPct}%)
+              Net P&amp;L ({marginPct}%)
             </div>
             <div
-              className={`text-lg font-extrabold mt-1 ${
+              className={`text-base sm:text-lg font-extrabold mt-1 ${
                 summary.verifiedNetProfit >= 0
                   ? "text-emerald-600"
                   : "text-rose-600"
@@ -493,6 +639,56 @@ export default function CohortsPage() {
             </div>
           </div>
         </div>
+
+        {/* How Actual Earnings is Calculated & Differs from Bank Settlement (Earnings Summary parity) */}
+        {hasData && (
+          <div className="rounded-2xl border border-violet-200/80 bg-gradient-to-r from-violet-50/60 via-white/80 to-emerald-50/50 p-3.5 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-extrabold text-slate-900">
+                <Info className="h-4 w-4 text-violet-600 shrink-0" />
+                <span>
+                  How Actual Earnings is Calculated &amp; Differs from Bank Settlement (Flipkart Earnings Summary Concept)
+                </span>
+              </div>
+              <span className="text-[11px] font-bold text-violet-700 bg-violet-100/80 px-2.5 py-0.5 rounded-full">
+                Actual Earnings ({formatINR(summary.actualEarnings, 0)}) = Bank Cash ({formatINR(summary.hasAccountAdjustments ? summary.actualBankCash : summary.netSettlement, 0)}) + Tax Credits ({formatINR(summary.inputTaxCreditsTotal, 0)})
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+              <div className="rounded-lg bg-white/80 border border-slate-100 px-2.5 py-1.5">
+                <div className="text-slate-500">1. Orders + SPF Payout</div>
+                <div className="font-bold text-slate-900">{formatINR(summary.netSettlement)}</div>
+              </div>
+              <div className="rounded-lg bg-white/80 border border-slate-100 px-2.5 py-1.5">
+                <div className="text-slate-500">2. Wallet Ads (ex-GST)</div>
+                <div className="font-bold text-rose-600">{formatINR(-summary.walletAdsCost)}</div>
+              </div>
+              <div className="rounded-lg bg-white/80 border border-slate-100 px-2.5 py-1.5">
+                <div className="text-slate-500">3. Ads GST + Fines/Other</div>
+                <div className="font-bold text-rose-600">
+                  {formatINR(-summary.walletAdsGst + summary.accountFines + summary.accountStorageRecall + summary.accountNonOrderSpf + summary.accountOtherCharges)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-emerald-50/90 border border-emerald-200 px-2.5 py-1.5">
+                <div className="text-emerald-800 font-semibold">4. Actual Bank Cash (NEFT)</div>
+                <div className="font-extrabold text-emerald-700">
+                  {formatINR(summary.hasAccountAdjustments ? summary.actualBankCash : summary.netSettlement)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white/80 border border-slate-100 px-2.5 py-1.5">
+                <div className="text-slate-500">5. + Recoverable ITC &amp; TDS</div>
+                <div className="font-bold text-emerald-700">+{formatINR(summary.inputTaxCreditsTotal)}</div>
+              </div>
+              <div className="rounded-lg bg-violet-100/80 border border-violet-200 px-2.5 py-1.5">
+                <div className="text-violet-900 font-semibold">6. = Actual Earnings (Pre-COGS)</div>
+                <div className="font-extrabold text-violet-800">{formatINR(summary.actualEarnings)}</div>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              <strong>Why Actual Earnings is higher than Bank Cash (NEFT):</strong> Before sending NEFT cash to your bank, Flipkart deducts <strong>Marketplace Fee GST, Ads 18% GST, TCS, and TDS</strong> ({formatINR(summary.inputTaxCreditsTotal, 0)} total in this view). Those tax deductions come back to you via <strong>GSTR Input Credit &amp; Income Tax Return (ITR)</strong>, so Flipkart&apos;s Earnings Summary adds them back into <strong>Actual Earnings</strong>. <em>(Note: Product COGS &amp; Output GST are still subtracted from Actual Earnings for true Net Profit.)</em>
+            </p>
+          </div>
+        )}
 
         {/* Cross-Month Payout Timeline Breakdown */}
         {hasData && maturity.payoutByMonth.length > 0 && (
@@ -531,7 +727,7 @@ export default function CohortsPage() {
           </div>
         </div>
 
-        {loading ? (
+        {loading && matrix.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-400">
             Computing monthly cohorts from Turso...
           </div>
@@ -551,7 +747,10 @@ export default function CohortsPage() {
                   <th className="px-3 py-3 text-right">+1 Month</th>
                   <th className="px-3 py-3 text-right">+2+ Months</th>
                   <th className="px-3 py-3 text-right">Pending (₹)</th>
+                  <th className="px-3 py-3 text-right">Gross Sales</th>
                   <th className="px-3 py-3 text-right">Net Sales</th>
+                  <th className="px-3 py-3 text-right">Bank Cash (NEFT)</th>
+                  <th className="px-3 py-3 text-right">Actual Earnings</th>
                   <th className="px-3 py-3 text-right">Net P&amp;L</th>
                   <th className="px-3 py-3 text-center">Action</th>
                 </tr>
@@ -604,8 +803,17 @@ export default function CohortsPage() {
                         </span>
                       )}
                     </td>
+                    <td className="px-3 py-3 text-right text-slate-600 font-medium">
+                      {formatINR(row.grossSales ?? 0, 0)}
+                    </td>
                     <td className="px-3 py-3 text-right font-semibold">
                       {formatINR(row.netSales, 0)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-bold text-emerald-700">
+                      {formatINR(row.actualBankCash ?? row.netSettlement, 0)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-bold text-violet-700">
+                      {formatINR(row.actualEarnings ?? row.netSettlement, 0)}
                     </td>
                     <td
                       className={`px-3 py-3 text-right font-extrabold ${

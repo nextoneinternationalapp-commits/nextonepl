@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { orders, settlements, skuCosts, adsReports, skuAliases } from "@/db/schema";
+import { orders, settlements, skuCosts, adsReports, skuAliases, fkAccountAdjustments } from "@/db/schema";
 
 export interface PnlOptions {
   accountId: string;
@@ -136,14 +136,25 @@ export async function fetchAccountRawData(accountId: string) {
       return [];
     }
   };
-  const [allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows] = await Promise.all([
+  const loadAdjustments = async () => {
+    try {
+      return await db
+        .select()
+        .from(fkAccountAdjustments)
+        .where(eq(fkAccountAdjustments.accountId, accountId));
+    } catch {
+      return [];
+    }
+  };
+  const [allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments] = await Promise.all([
     db.select().from(orders).where(eq(orders.accountId, accountId)),
     db.select().from(settlements).where(eq(settlements.accountId, accountId)),
     db.select().from(skuCosts).where(eq(skuCosts.accountId, accountId)),
     db.select().from(adsReports).where(eq(adsReports.accountId, accountId)),
     loadAliases(),
+    loadAdjustments(),
   ]);
-  return { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows };
+  return { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows, allAdjustments };
 }
 
 export async function computeAccountPnl(
@@ -156,8 +167,9 @@ export async function computeAccountPnl(
   const platform = opts.platform ?? "all";
   const includeTax = opts.includeTax ?? false;
 
-  const { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows } =
-    opts.preloaded ?? (await fetchAccountRawData(opts.accountId));
+  const pre = opts.preloaded ?? (await fetchAccountRawData(opts.accountId));
+  const { allRawOrders, allRawSettlements, costRows, allAdRows, aliasRows } = pre;
+  const allAdjustments = (pre as { allAdjustments?: (typeof fkAccountAdjustments.$inferSelect)[] }).allAdjustments ?? [];
 
   // SKU alias map (normalized alias -> normalized canonical SKU)
   const aliasMap = new Map<string, string>();
@@ -780,6 +792,7 @@ export async function computeAccountPnl(
       acc.adsCost += r.adsCost;
       acc.tcs += r.tcs;
       acc.tds += r.tds;
+      acc.flipkartGstCredit += r.flipkartGstCredit || 0;
       acc.totalDispatched += r.totalDispatched;
       acc.deliveredQty += r.deliveredQty;
       acc.rtoQty += r.rtoQty;
@@ -833,6 +846,7 @@ export async function computeAccountPnl(
       replacementQty: 0,
       tcs: 0,
       tds: 0,
+      flipkartGstCredit: 0,
       returnLoss: 0,
       estimatedOutputGst: 0,
       estimatedInputGstCredit: 0,
@@ -873,6 +887,73 @@ export async function computeAccountPnl(
     // Net tax deduction as it affects cash: GST on fees is a deduction, TCS/TDS carry their signed value (credits on refunds).
     summary.taxesTotal += (settle.gstOnFees || 0) - (settle.tcs || 0) - (settle.tds || 0);
   }
+
+  // Account-level bank passbook adjustments from Settled Transactions (Ads Wallet, Ads GST, Fines, Storage/Recall, Non-Order SPF, VAS, Tax Recovery).
+  const filteredAdjustments =
+    platform === "shopsy"
+      ? []
+      : opts.startDate || opts.endDate
+      ? allAdjustments.filter((a) => {
+          const d = a.paymentDate ?? "";
+          if (!d) return false;
+          if (opts.startDate && d < opts.startDate) return false;
+          if (opts.endDate && d > opts.endDate) return false;
+          return true;
+        })
+      : allAdjustments;
+
+  let walletAdsPreGst = 0;
+  let walletAdsGst = 0;
+  let accountFines = 0;
+  let accountStorageRecall = 0;
+  let accountNonOrderSpf = 0;
+  let accountOtherCharges = 0;
+  let accountOtherGst = 0;
+  let accountAdjustmentsTotal = 0;
+
+  for (const a of filteredAdjustments) {
+    const tot = Number(a.totalValue || 0);
+    const amt = Number(a.amount || 0);
+    const gst = Number(a.gstAmount || 0);
+    accountAdjustmentsTotal += tot;
+    if (a.category === "ads") {
+      walletAdsPreGst += -amt; // positive billed Ads spend
+      walletAdsGst += -gst;    // positive 18% GST credit
+    } else if (a.category === "fines") {
+      accountFines += tot;
+    } else if (a.category === "storage_recall") {
+      accountStorageRecall += amt;
+      accountOtherGst += -gst;
+    } else if (a.category === "non_order_spf") {
+      accountNonOrderSpf += tot;
+    } else {
+      accountOtherCharges += amt;
+      accountOtherGst += -gst;
+    }
+  }
+
+  const orderTaxCredits = summary.taxesTotal; // Fee GST + TCS + TDS recoverable credit
+  const accountTaxCredits = walletAdsGst + accountOtherGst;
+  const inputTaxCreditsTotal = orderTaxCredits + accountTaxCredits;
+  const actualBankCash = summary.netSettlement + accountAdjustmentsTotal;
+  const actualEarnings = actualBankCash + inputTaxCreditsTotal;
+
+  const finalSummary = {
+    ...summary,
+    walletAdsCost: walletAdsPreGst,
+    walletAdsGst,
+    accountFines,
+    accountStorageRecall,
+    accountNonOrderSpf,
+    accountOtherCharges,
+    accountAdjustmentsTotal,
+    actualBankCash,
+    orderTaxCredits,
+    accountTaxCredits,
+    inputTaxCreditsTotal,
+    actualEarnings,
+    hasAccountAdjustments: allAdjustments.length > 0,
+  };
 
   // Profit clarity: for uncosted SKUs we know settlement+ads but NOT COGS.
   // This is an upper-bound before missing COGS (actual profit will be lower once costs are filled).
@@ -1069,7 +1150,7 @@ export async function computeAccountPnl(
     costCoveragePct,
     costedSkus,
     totalSkus,
-    summary,
+    summary: finalSummary,
     skuRows: filteredRows,
     overdueOrders,
     weightOvercharges,

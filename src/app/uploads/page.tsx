@@ -288,7 +288,8 @@ export default function UploadsPage() {
       } else if (job.uploadType === "payments" && "settlements" in p) {
         const salesOrders = p.salesOrders ?? [];
         const settlements = p.settlements ?? [];
-        const maxLen = Math.max(salesOrders.length, settlements.length);
+        const accountAdjustments = (p as { accountAdjustments?: unknown[] }).accountAdjustments ?? [];
+        const maxLen = Math.max(salesOrders.length, settlements.length, accountAdjustments.length);
         totalChunks = Math.max(1, Math.ceil(maxLen / CHUNK_SIZE));
 
         for (let i = 0; i < totalChunks; i++) {
@@ -309,6 +310,10 @@ export default function UploadsPage() {
                 (i + 1) * CHUNK_SIZE
               ),
               settlements: settlements.slice(
+                i * CHUNK_SIZE,
+                (i + 1) * CHUNK_SIZE
+              ),
+              accountAdjustments: accountAdjustments.slice(
                 i * CHUNK_SIZE,
                 (i + 1) * CHUNK_SIZE
               ),

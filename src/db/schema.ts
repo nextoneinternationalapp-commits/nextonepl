@@ -446,3 +446,30 @@ export const fkOfficialPnlOrders = sqliteTable(
   },
   (table) => [index("idx_offpnl_ord_acc_mo").on(table.accountId, table.periodMonth, table.sku)]
 );
+
+// Account-level cash settlements inside Flipkart Settled Transactions (Ads Wallet, Ads GST, Fines, Storage/Recall, Non-Order SPF, VAS, etc.)
+export const fkAccountAdjustments = sqliteTable(
+  "fk_account_adjustments",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => uploadBatches.id, { onDelete: "cascade" }),
+    category: text("category").notNull(), // ads | fines | storage_recall | non_order_spf | mp_fee_rebate | vas | google_ads | tax_recovery | other
+    sheetName: text("sheet_name").notNull(),
+    neftId: text("neft_id"),
+    paymentDate: text("payment_date"), // YYYY-MM-DD
+    amount: real("amount").notNull().default(0), // pre-GST signed cash impact
+    gstAmount: real("gst_amount").notNull().default(0), // signed GST (eligible for ITC when <= 0)
+    totalValue: real("total_value").notNull().default(0), // net NEFT bank impact
+    referenceId: text("reference_id"),
+    rowType: text("row_type"),
+  },
+  (table) => [
+    index("idx_fk_adj_acc_date").on(table.accountId, table.paymentDate),
+    index("idx_fk_adj_batch").on(table.batchId),
+  ]
+);

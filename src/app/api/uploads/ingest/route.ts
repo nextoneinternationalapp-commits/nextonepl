@@ -7,12 +7,14 @@ import {
   settlements,
   adsReports,
   skuCosts,
+  fkAccountAdjustments,
 } from "@/db/schema";
 import type {
   NormalizedOrder,
   NormalizedSettlement,
   NormalizedAd,
   NormalizedCost,
+  NormalizedAccountAdjustment,
 } from "@/lib/flipkart-parser";
 
 export const maxDuration = 60;
@@ -379,6 +381,90 @@ export async function POST(req: Request) {
       return st;
     };
 
+    const insertUniqueAdjustments = async (incoming: NormalizedAccountAdjustment[]) => {
+      const st = emptyStats();
+      if (incoming.length === 0) return st;
+      const adjSig = (a: {
+        category: string;
+        sheetName: string;
+        neftId?: string | null;
+        paymentDate?: string | null;
+        amount: number;
+        gstAmount: number;
+        totalValue: number;
+        referenceId?: string | null;
+      }) =>
+        [
+          a.category,
+          a.sheetName,
+          a.neftId ?? "",
+          a.paymentDate ?? "",
+          moneyKey(a.amount),
+          moneyKey(a.gstAmount),
+          moneyKey(a.totalValue),
+          a.referenceId ?? "",
+        ].join("|");
+
+      const existingAll = await db
+        .select({
+          batchId: fkAccountAdjustments.batchId,
+          category: fkAccountAdjustments.category,
+          sheetName: fkAccountAdjustments.sheetName,
+          neftId: fkAccountAdjustments.neftId,
+          paymentDate: fkAccountAdjustments.paymentDate,
+          amount: fkAccountAdjustments.amount,
+          gstAmount: fkAccountAdjustments.gstAmount,
+          totalValue: fkAccountAdjustments.totalValue,
+          referenceId: fkAccountAdjustments.referenceId,
+        })
+        .from(fkAccountAdjustments)
+        .where(eq(fkAccountAdjustments.accountId, accountId));
+
+      const otherCountMap = new Map<string, number>();
+      const selfCountMap = new Map<string, number>();
+      for (const r of existingAll) {
+        const s = adjSig(r);
+        if (r.batchId === batchId) {
+          selfCountMap.set(s, (selfCountMap.get(s) ?? 0) + 1);
+        } else {
+          otherCountMap.set(s, (otherCountMap.get(s) ?? 0) + 1);
+        }
+      }
+
+      const toInsert: (typeof fkAccountAdjustments.$inferInsert)[] = [];
+      for (const a of incoming) {
+        const s = adjSig(a);
+        const otherCount = otherCountMap.get(s) ?? 0;
+        const selfCount = selfCountMap.get(s) ?? 0;
+        if (selfCount < otherCount) {
+          selfCountMap.set(s, selfCount + 1);
+          st.skippedDuplicate++;
+          continue;
+        }
+        selfCountMap.set(s, selfCount + 1);
+        toInsert.push({
+          id: crypto.randomUUID(),
+          accountId,
+          batchId,
+          category: a.category,
+          sheetName: a.sheetName,
+          neftId: a.neftId ?? null,
+          paymentDate: a.paymentDate ?? null,
+          amount: Number(a.amount || 0),
+          gstAmount: Number(a.gstAmount || 0),
+          totalValue: Number(a.totalValue || 0),
+          referenceId: a.referenceId ?? null,
+          rowType: a.rowType ?? null,
+        });
+        st.inserted++;
+      }
+
+      for (let i = 0; i < toInsert.length; i += 60) {
+        await db.insert(fkAccountAdjustments).values(toInsert.slice(i, i + 60)).onConflictDoNothing();
+      }
+      return st;
+    };
+
     // create batch on first chunk
     if (isFirstChunk) {
       await db.insert(uploadBatches).values({
@@ -407,6 +493,9 @@ export async function POST(req: Request) {
       }
       if (Array.isArray(body.settlements) && body.settlements.length > 0) {
         chunkStats = mergeStats(chunkStats, await insertUniqueSettlements(body.settlements as NormalizedSettlement[]));
+      }
+      if (Array.isArray(body.accountAdjustments) && body.accountAdjustments.length > 0) {
+        chunkStats = mergeStats(chunkStats, await insertUniqueAdjustments(body.accountAdjustments as NormalizedAccountAdjustment[]));
       }
     }
 

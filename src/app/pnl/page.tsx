@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import { FadeIn, HoverCard } from "@/components/MotionPrimitives";
@@ -44,6 +44,17 @@ interface PnlSummary {
   returnLoss?: number;
   estimatedOutputGst?: number;
   estimatedInputGstCredit?: number;
+  walletAdsCost?: number;
+  walletAdsGst?: number;
+  accountFines?: number;
+  accountStorageRecall?: number;
+  accountNonOrderSpf?: number;
+  accountOtherCharges?: number;
+  accountAdjustmentsTotal?: number;
+  actualBankCash?: number;
+  inputTaxCreditsTotal?: number;
+  actualEarnings?: number;
+  hasAccountAdjustments?: boolean;
 }
 
 interface OrderDetailItem {
@@ -254,49 +265,84 @@ export default function PnlPage() {
   const [reconciliation, setReconciliation] = useState<ReconciliationRow[]>([]);
   const [profitStatus, setProfitStatus] = useState<ProfitStatus | null>(null);
   const [pnlSummary, setPnlSummary] = useState<PnlSummary | null>(null);
+  const [syncingMonth, setSyncingMonth] = useState(false);
+  const pnlCacheRef = useRef<Map<string, any>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+
+  const applyPnlPayload = useCallback(
+    (data: any) => {
+      setHasData(Boolean(data.hasData));
+      if (Array.isArray(data.availableMonths)) {
+        setAvailableMonths(data.availableMonths);
+      }
+      if (data.hasData) {
+        setRows(data.skuRows ?? []);
+        setPnlSummary(data.summary ?? null);
+        if (data.adsSummary) setAdsSummary(data.adsSummary);
+        setTopCampaigns(data.topCampaigns ?? []);
+        setTopAdSkus(data.topAdSkus ?? []);
+        setCohortMaturity(data.cohortMaturity ?? null);
+        setDataDiagnostics(data.dataDiagnostics ?? null);
+        setReconciliation(data.reconciliation ?? []);
+        setProfitStatus(data.profitStatus ?? null);
+      } else {
+        setRows([]);
+        setPnlSummary(null);
+        setAdsSummary({
+          pal: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
+          pca: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
+        });
+        setTopCampaigns([]);
+        setTopAdSkus([]);
+        setCohortMaturity(null);
+        setDataDiagnostics(null);
+      }
+    },
+    [setAvailableMonths]
+  );
 
   const loadPnl = useCallback(async () => {
     if (!selectedAccountId) return;
-    setLoading(true);
+    if (abortRef.current) abortRef.current.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const key = `${selectedAccountId}|${adsMode}|${hideUncosted}|${platform}|${includeTax}|${dateQueryParams}`;
+    const cached = pnlCacheRef.current.get(key);
+    if (cached) {
+      applyPnlPayload(cached);
+      setLoading(false);
+      setSyncingMonth(true);
+    } else {
+      setLoading(true);
+      setSyncingMonth(false);
+    }
+
     try {
       const res = await fetch(
-        `/api/pnl?accountId=${selectedAccountId}&adsMode=${adsMode}&verifiedCostOnly=${hideUncosted}&platform=${platform}&includeTax=${includeTax}${dateQueryParams}`
+        `/api/pnl?accountId=${selectedAccountId}&adsMode=${adsMode}&verifiedCostOnly=${hideUncosted}&platform=${platform}&includeTax=${includeTax}${dateQueryParams}`,
+        { signal: ctrl.signal }
       );
       if (!res.ok) return;
       const data = await res.json();
-    setHasData(Boolean(data.hasData));
-    if (Array.isArray(data.availableMonths)) {
-      setAvailableMonths(data.availableMonths);
-    }
-    if (data.hasData) {
-      setRows(data.skuRows ?? []);
-      setPnlSummary(data.summary ?? null);
-      if (data.adsSummary) setAdsSummary(data.adsSummary);
-      setTopCampaigns(data.topCampaigns ?? []);
-      setTopAdSkus(data.topAdSkus ?? []);
-      setCohortMaturity(data.cohortMaturity ?? null);
-      setDataDiagnostics(data.dataDiagnostics ?? null);
-      setReconciliation(data.reconciliation ?? []);
-      setProfitStatus(data.profitStatus ?? null);
-    } else {
-      setRows([]);
-      setPnlSummary(null);
-      setAdsSummary({
-        pal: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
-        pca: { views: 0, clicks: 0, units: 0, spend: 0, revenue: 0 },
-      });
-      setTopCampaigns([]);
-      setTopAdSkus([]);
-      setCohortMaturity(null);
-      setDataDiagnostics(null);
-    }
+      if (ctrl.signal.aborted) return;
+      pnlCacheRef.current.set(key, data);
+      applyPnlPayload(data);
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+        setSyncingMonth(false);
+      }
     }
-  }, [selectedAccountId, adsMode, hideUncosted, platform, includeTax, dateQueryParams, setAvailableMonths]);
+  }, [selectedAccountId, adsMode, hideUncosted, platform, includeTax, dateQueryParams, applyPnlPayload]);
 
   useEffect(() => {
     loadPnl();
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [loadPnl]);
 
   const filteredRows = useMemo(() => {
@@ -818,10 +864,19 @@ export default function PnlPage() {
       )}
 
       {/* Optimistic Loading Pill */}
-      {loading && (
-        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600 animate-pulse">
-          <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
-          <span>Calculating live SKU P&amp;L, 3D Funnel &amp; Cost Sheet...</span>
+      {(loading || syncingMonth) && (
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2.5 text-xs font-bold text-violet-800 border-l-4 border-l-violet-600">
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-violet-600 animate-ping" />
+            <span>
+              {syncingMonth
+                ? `Loaded cached ${selectedMonthLabel} • verifying latest Turso figures...`
+                : `Calculating ${selectedMonthLabel} SKU P&L, 3D Funnel & Cost Sheet...`}
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold text-violet-600 animate-pulse">
+            Optimistic UI
+          </span>
         </div>
       )}
 
@@ -866,7 +921,15 @@ export default function PnlPage() {
               <h3 className="text-sm font-bold text-slate-800">Bank Settlement Formula (Guide logic)</h3>
               <p className="text-[11px] text-slate-500 mt-0.5">Formula: <span className="font-mono">Sale + Offer + MyShare + Add-ons + MarketplaceFee(-) + Taxes(-) + OfferAdj + SPF + Refund(-) = Bank Net</span></p>
             </div>
-            <div className="text-[11px] text-slate-500">Bank Net (cash): <span className="font-bold text-slate-800">{formatINR(pnlSummary?.netSettlement ?? totals.netSettlement)}</span></div>
+            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
+              <span>Orders Settlement (pre-Ads): <span className="font-bold text-slate-800">{formatINR(pnlSummary?.netSettlement ?? totals.netSettlement)}</span></span>
+              {pnlSummary?.hasAccountAdjustments && (
+                <span>Actual Bank Cash (NEFT): <span className="font-extrabold text-emerald-700">{formatINR(pnlSummary.actualBankCash ?? totals.netSettlement)}</span></span>
+              )}
+              {pnlSummary?.hasAccountAdjustments && (
+                <span>Actual Earnings: <span className="font-extrabold text-violet-700">{formatINR(pnlSummary.actualEarnings ?? totals.netSettlement)}</span></span>
+              )}
+            </div>
           </div>
           <div className="mt-3 grid grid-cols-2 md:grid-cols-5 gap-2 text-[11px]">
             {(() => {
@@ -901,7 +964,11 @@ export default function PnlPage() {
               </div>
             ))}
           </div>
-          <p className="mt-2 text-[10px] text-slate-400">If components are 0 for older imports, re-import payment files once (new parser captures them). Net Sales is order-value based; Bank Net is cash-settled (timing/add-ons/SPF/fee reversals can make it higher/lower).</p>
+          <p className="mt-2 text-[10px] text-slate-400">
+            {pnlSummary?.hasAccountAdjustments
+              ? `Account-level NEFT passbook deductions: Wallet Ads ${formatINR(-(pnlSummary.walletAdsCost ?? 0))} + Ads GST ${formatINR(-(pnlSummary.walletAdsGst ?? 0))} (ITC) + Fines ${formatINR(pnlSummary.accountFines ?? 0)} = Actual Bank Cash ${formatINR(pnlSummary.actualBankCash ?? totals.netSettlement)}.`
+              : "If components are 0 for older imports, re-import payment files once (new parser captures them). Net Sales is order-value based; Bank Net is cash-settled (timing/add-ons/SPF/fee reversals can make it higher/lower)."}
+          </p>
         </div>
       )}
 

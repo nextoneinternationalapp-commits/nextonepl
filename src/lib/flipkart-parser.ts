@@ -42,6 +42,27 @@ export interface NormalizedSettlement {
   chargedWeightGrams: number | null;
 }
 
+export interface NormalizedAccountAdjustment {
+  category:
+    | "ads"
+    | "fines"
+    | "storage_recall"
+    | "non_order_spf"
+    | "mp_fee_rebate"
+    | "vas"
+    | "google_ads"
+    | "tax_recovery"
+    | "other";
+  sheetName: string;
+  neftId: string | null;
+  paymentDate: string | null;
+  amount: number;
+  gstAmount: number;
+  totalValue: number;
+  referenceId: string | null;
+  rowType: string | null;
+}
+
 export interface NormalizedAd {
   reportType: "PAL" | "PCA";
   campaignName: string | null;
@@ -714,6 +735,133 @@ export function parseWorkbookForUpload(
       }
     }
 
+    const accountAdjustments: NormalizedAccountAdjustment[] = [];
+    for (const sheet of allSheets) {
+      const sName = sheet.sheetName;
+      const sLower = sName.toLowerCase().trim();
+      if (
+        !sLower ||
+        sLower.includes("report help") ||
+        sLower.includes("summary") ||
+        sLower.includes("gst_details") ||
+        sLower === "orders" ||
+        sLower.includes("cash back") ||
+        sLower.includes("sales report")
+      ) {
+        continue;
+      }
+
+      let category: NormalizedAccountAdjustment["category"] | null = null;
+      if (sLower === "ads" || sLower.includes("ads fees")) category = "ads";
+      else if (sLower.includes("google ads")) category = "google_ads";
+      else if (sLower.includes("fines")) category = "fines";
+      else if (sLower.includes("storage_recall") || sLower.includes("storage")) category = "storage_recall";
+      else if (sLower.includes("non_order_spf") || sLower.includes("non order spf")) category = "non_order_spf";
+      else if (sLower.includes("mp fee rebate") || sLower.includes("rebate")) category = "mp_fee_rebate";
+      else if (
+        sLower.includes("value added services") ||
+        sLower.includes("review accelerator") ||
+        sLower.includes("insight subscription") ||
+        sLower.includes("support services")
+      ) {
+        category = "vas";
+      } else if (sLower.includes("tcs_recovery") || sLower === "tds") {
+        category = "tax_recovery";
+      }
+      if (!category) continue;
+
+      for (const r of sheet.normRows) {
+        const neftId = str(pick(r, ["neft id"])) || null;
+        const paymentDate =
+          normalizeDate(
+            pick(r, ["payment date", "transaction date", "purchase date", "rebate processing date", "claim date"])
+          ) || null;
+        let totalValue = 0;
+        let gstAmount = 0;
+        let amount = 0;
+        let rowType: string | null = null;
+        let referenceId: string | null = null;
+
+        if (category === "ads") {
+          const redeem = num(pick(r, ["wallet redeem"]));
+          const reversal = num(pick(r, ["wallet redeem reversal"]));
+          const topup = num(pick(r, ["wallet topup"]));
+          const refund = num(pick(r, ["wallet refund"]));
+          gstAmount = num(pick(r, ["gst on ads fees", "gst on ads"]));
+          const rawSettle = pick(r, ["settlement value sum", "settlement value"]);
+          totalValue =
+            rawSettle !== undefined && str(rawSettle) !== ""
+              ? num(rawSettle)
+              : redeem + reversal + topup + refund + gstAmount;
+          amount = totalValue - gstAmount;
+          rowType = str(pick(r, ["type"])) || "Ads";
+          referenceId = str(pick(r, ["campaign transaction id", "campaign id", "transaction id"])) || null;
+        } else if (category === "fines") {
+          const rawSettle = pick(r, ["settlement value", "total amount"]);
+          totalValue = num(rawSettle);
+          gstAmount = num(pick(r, ["gst on amount"]));
+          const preRaw = r["amount"] !== undefined && str(r["amount"]) !== "" ? num(r["amount"]) : null;
+          amount = preRaw !== null ? preRaw : totalValue - gstAmount;
+          rowType = str(pick(r, ["transaction name", "transaction details"])) || "Fines";
+          referenceId = str(pick(r, ["transaction id"])) || null;
+        } else if (category === "storage_recall") {
+          const rawSettle = pick(r, ["settlement value", "total amount"]);
+          gstAmount = num(pick(r, ["gst on storage recall fees", "gst on storage"]));
+          const feeRaw = num(pick(r, ["marketplacefees", "marketplace fees"]));
+          totalValue = rawSettle !== undefined && str(rawSettle) !== "" ? num(rawSettle) : feeRaw + gstAmount;
+          amount = feeRaw !== 0 ? feeRaw : totalValue - gstAmount;
+          rowType = str(pick(r, ["service name"])) || "Storage_Recall";
+          referenceId = str(pick(r, ["recall id", "listing id", "fsn"])) || null;
+        } else if (category === "non_order_spf") {
+          totalValue = num(pick(r, ["settlement value"]));
+          amount = totalValue;
+          rowType = str(pick(r, ["protection reason"])) || "Non-Order SPF";
+          referenceId = str(pick(r, ["claim id", "seller sku", "fsn"])) || null;
+        } else if (category === "mp_fee_rebate") {
+          totalValue = num(pick(r, ["settlement value"]));
+          amount = totalValue;
+          rowType = str(pick(r, ["neft type"])) || "MP Fee Rebate";
+          referenceId = str(pick(r, ["order item id", "order id", "sku"])) || null;
+        } else if (category === "google_ads" || category === "vas") {
+          const rawSettle = pick(r, ["settlement value", "total amount"]);
+          totalValue = num(rawSettle);
+          gstAmount = num(pick(r, ["gst on service amount", "gst on amount"]));
+          const svcRaw =
+            r["service amount"] !== undefined && str(r["service amount"]) !== ""
+              ? num(r["service amount"])
+              : null;
+          amount = svcRaw !== null ? svcRaw : totalValue - gstAmount;
+          rowType = str(pick(r, ["service name", "service details"])) || sName;
+          referenceId = str(pick(r, ["service order id"])) || null;
+        } else {
+          totalValue = num(pick(r, ["settlement value"]));
+          amount = totalValue;
+          rowType = str(pick(r, ["settlement type"])) || sName;
+          referenceId = str(pick(r, ["service order id", "id"])) || null;
+        }
+
+        // Ignore blank template / repeated subtotal lines lacking any money or transaction identity
+        if (Math.abs(totalValue) < 1e-6 && Math.abs(amount) < 1e-6 && Math.abs(gstAmount) < 1e-6) {
+          continue;
+        }
+        if (!neftId && !paymentDate && !referenceId) {
+          continue;
+        }
+
+        accountAdjustments.push({
+          category,
+          sheetName: sName,
+          neftId,
+          paymentDate,
+          amount,
+          gstAmount,
+          totalValue,
+          referenceId,
+          rowType,
+        });
+      }
+    }
+
     return {
       sheetName:
         dataSheets.map((s) => s.sheetName).join(" + ") ||
@@ -723,6 +871,7 @@ export function parseWorkbookForUpload(
       rowCount: settlements.length,
       salesOrders,
       settlements,
+      accountAdjustments,
     };
   }
 
