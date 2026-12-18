@@ -9,6 +9,16 @@ import {
 } from "@/db/schema";
 import { resolveAuthorizedAmzAccount } from "@/lib/amazon/ext-auth";
 
+async function runBatchStatements<T>(db: ReturnType<typeof getDb>, statements: T[], size = 80) {
+  for (let i = 0; i < statements.length; i += size) {
+    const slice = statements.slice(i, i + size);
+    if (slice.length > 0) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await db.batch(slice as [any, ...any[]]);
+    }
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -34,6 +44,7 @@ export async function POST(req: Request) {
 
     const newCosts: (typeof amzSkuCosts.$inferInsert)[] = [];
     const newLedger: (typeof amzInventoryLedger.$inferInsert)[] = [];
+    const updateOps = [];
     let seededCosts = 0;
     let updatedLedger = 0;
     let insertedLedger = 0;
@@ -76,28 +87,32 @@ export async function POST(req: Request) {
         newCosts.push(row);
         seededCosts++;
       } else if ((!prevCost.asin && asin) || (!prevCost.productName && productName)) {
-        await db
-          .update(amzSkuCosts)
-          .set({
-            asin: prevCost.asin ?? asin,
-            productName: prevCost.productName ?? productName,
-            fulfilmentType: prevCost.fulfilmentType || fulfilmentType,
-            updatedAt: now,
-          })
-          .where(eq(amzSkuCosts.id, prevCost.id));
+        updateOps.push(
+          db
+            .update(amzSkuCosts)
+            .set({
+              asin: prevCost.asin ?? asin,
+              productName: prevCost.productName ?? productName,
+              fulfilmentType: prevCost.fulfilmentType || fulfilmentType,
+              updatedAt: now,
+            })
+            .where(eq(amzSkuCosts.id, prevCost.id))
+        );
       }
 
       const prevLed = ledgerBySku.get(k);
       if (prevLed) {
-        await db
-          .update(amzInventoryLedger)
-          .set({
-            asin: asin ?? prevLed.asin,
-            fnsku: fnsku ?? prevLed.fnsku,
-            availableQty: Number.isFinite(availableQty) ? availableQty : prevLed.availableQty,
-            updatedAt: now,
-          })
-          .where(eq(amzInventoryLedger.id, prevLed.id));
+        updateOps.push(
+          db
+            .update(amzInventoryLedger)
+            .set({
+              asin: asin ?? prevLed.asin,
+              fnsku: fnsku ?? prevLed.fnsku,
+              availableQty: Number.isFinite(availableQty) ? availableQty : prevLed.availableQty,
+              updatedAt: now,
+            })
+            .where(eq(amzInventoryLedger.id, prevLed.id))
+        );
         updatedLedger++;
       } else {
         const lRow: typeof amzInventoryLedger.$inferSelect = {
@@ -126,6 +141,7 @@ export async function POST(req: Request) {
       }
     }
 
+    await runBatchStatements(db, updateOps);
     for (let i = 0; i < newCosts.length; i += 200) {
       await db.insert(amzSkuCosts).values(newCosts.slice(i, i + 200));
     }

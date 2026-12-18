@@ -59,12 +59,52 @@
     return undefined;
   }
 
+  const KNOWN_HEADER_MARKERS = new Set([
+    "settlement id",
+    "amount type",
+    "amount description",
+    "date time",
+    "amazon order id",
+    "order id",
+    "order status",
+    "return date",
+    "return reason",
+    "advertised sku",
+    "impressions",
+    "afn warehouse quantity",
+    "afn fulfillable quantity",
+    "fnsku",
+    "sessions",
+    "buy box percentage",
+    "featured offer buy box percentage",
+    "product cost",
+    "seller sku",
+  ]);
+
+  function findHeaderRowIndex(rows) {
+    const limit = Math.min(rows.length, 20);
+    for (let i = 0; i < limit; i++) {
+      const cells = (rows[i] || []).map((c) => normKey(c));
+      if (cells.length < 3) continue;
+      const hits = cells.filter((c) => KNOWN_HEADER_MARKERS.has(c)).length;
+      if (hits >= 1 && (cells.includes("sku") || cells.includes("seller sku") || hits >= 2)) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
   function parseDelimitedText(text, fileName) {
     const clean = text.replace(/^\uFEFF/, "");
-    const firstLine = clean.split(/\r?\n/, 1)[0] || "";
-    const tabCount = (firstLine.match(/\t/g) || []).length;
-    const commaCount = (firstLine.match(/,/g) || []).length;
-    const delimiter = (fileName || "").endsWith(".tsv") || tabCount > commaCount ? "\t" : ",";
+    const firstLines = clean.split(/\r?\n/, 12);
+    // Pick delimiter from the widest line among the first 12 lines (handles preamble metadata)
+    let tabScore = 0;
+    let commaScore = 0;
+    for (const ln of firstLines) {
+      tabScore = Math.max(tabScore, (ln.match(/\t/g) || []).length);
+      commaScore = Math.max(commaScore, (ln.match(/,/g) || []).length);
+    }
+    const delimiter = (fileName || "").endsWith(".tsv") || tabScore > commaScore ? "\t" : ",";
 
     const rows = [];
     let row = [];
@@ -102,12 +142,14 @@
     if (row.some((x) => x.trim() !== "")) rows.push(row);
 
     if (rows.length < 2) return { headers: [], objects: [] };
-    const headers = rows[0].map((h) => h.trim());
+    const headerIdx = findHeaderRowIndex(rows);
+    const headers = rows[headerIdx].map((h) => h.trim());
     const objects = [];
-    for (let r = 1; r < rows.length; r++) {
+    for (let r = headerIdx + 1; r < rows.length; r++) {
       const obj = {};
       for (let c = 0; c < headers.length; c++) {
-        obj[normKey(headers[c])] = rows[r][c] !== undefined ? rows[r][c] : "";
+        const hk = normKey(headers[c]);
+        if (hk) obj[hk] = rows[r][c] !== undefined ? rows[r][c] : "";
       }
       objects.push(obj);
     }
@@ -117,22 +159,74 @@
   function detectAmzUploadType(headers, fileName) {
     const hSet = new Set(headers.map(normKey));
     const fn = String(fileName || "").toLowerCase();
-    if (hSet.has("settlement id") || hSet.has("amount type") || hSet.has("amount description")) return "settlement";
+    if (
+      hSet.has("settlement id") ||
+      hSet.has("amount type") ||
+      hSet.has("amount description") ||
+      (hSet.has("date time") && hSet.has("product sales"))
+    ) {
+      return "settlement";
+    }
     if (hSet.has("amazon order id") || hSet.has("order status")) return "orders";
     if (hSet.has("return date") || hSet.has("return reason") || fn.includes("return")) return "returns";
     if (hSet.has("advertised sku") || hSet.has("spend") || hSet.has("impressions") || fn.includes("sponsored")) return "ads";
-    if (hSet.has("afn warehouse quantity") || hSet.has("fc transfer") || hSet.has("fnsku") || fn.includes("ledger") || fn.includes("inventory")) return "inventory";
-    if (hSet.has("sessions") || hSet.has("buy box percentage") || hSet.has("unit session percentage")) return "business";
+    if (hSet.has("afn warehouse quantity") || hSet.has("afn fulfillable quantity") || hSet.has("fc transfer") || hSet.has("fnsku") || fn.includes("ledger") || fn.includes("inventory")) return "inventory";
+    if (hSet.has("sessions") || hSet.has("buy box percentage") || hSet.has("featured offer buy box percentage") || hSet.has("unit session percentage")) return "business";
     return "cost_sheet";
   }
 
   function parseAmazonReportText(text, fileName, forcedType) {
+    const trimmed = String(text || "").trimStart();
+    if (trimmed.startsWith("<?xml") || trimmed.startsWith("<html") || trimmed.startsWith("<!DOCTYPE")) {
+      return { isUnsupportedFormat: true, uploadType: "xml_or_html", payloadKey: "", rowCount: 0, items: [] };
+    }
+
     const { headers, objects } = parseDelimitedText(text, fileName);
     const uploadType = forcedType || detectAmzUploadType(headers, fileName);
 
     if (uploadType === "settlement") {
       const settlementLines = [];
+      const hSet = new Set(headers.map(normKey));
+      const isDateRangeFormat = !hSet.has("amount type") && hSet.has("product sales");
+
       for (const r of objects) {
+        if (isDateRangeFormat) {
+          const sid = str(pick(r, ["settlement id"])) || "DATE_RANGE";
+          const postedDate = normDate(pick(r, ["date time", "posted date"]));
+          const tx = str(pick(r, ["type", "transaction type"])) || "Order";
+          const orderId = str(pick(r, ["order id"])) || null;
+          const sku = str(pick(r, ["sku", "seller sku"])) || null;
+          const qty = Math.round(num(pick(r, ["quantity"])));
+          const isRefund = tx.toLowerCase().includes("refund");
+
+          const pushField = (val, amountType, amountDescription, bucket) => {
+            if (val === 0) return;
+            settlementLines.push({
+              settlementId: sid,
+              depositDate: postedDate,
+              postedDate,
+              transactionType: tx,
+              orderId,
+              sku,
+              amountType,
+              amountDescription,
+              bucket,
+              amount: val,
+              quantity: bucket === "principal" ? qty : 0,
+            });
+          };
+
+          pushField(num(pick(r, ["product sales"])), "ItemPrice", "Principal", isRefund ? "refund_principal" : "principal");
+          pushField(num(pick(r, ["shipping credits"])), "ItemPrice", "Shipping", "shipping_fee");
+          pushField(num(pick(r, ["selling fees"])), "ItemFees", "Commission", "referral_fee");
+          pushField(num(pick(r, ["fba fees"])), "ItemFees", "FBAPerUnitFulfillmentFee", "fba_fee");
+          pushField(num(pick(r, ["other transaction fees"])), "ItemFees", "FixedClosingFee", "closing_fee");
+          pushField(num(pick(r, ["tcs"])), "ItemRelatedFee", "TCS", "tcs");
+          pushField(num(pick(r, ["tds"])), "ItemRelatedFee", "TDS", "tds");
+          pushField(num(pick(r, ["other"])), "Other-Transaction", "Other", "other");
+          continue;
+        }
+
         const amountType = str(pick(r, ["amount type"]));
         const amountDescription = str(pick(r, ["amount description"]));
         if (!amountType && !amountDescription) continue;

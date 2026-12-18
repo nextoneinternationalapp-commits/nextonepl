@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 let accounts = [];
 let detectedContext = null;
 let cachedMetrics = [];
+let scannedLinks = [];
 
 function log(msg) {
   const box = $("logBox");
@@ -107,7 +108,6 @@ async function detectActiveTab() {
   const res = await sendTab(tab.id, { type: "DETECT_CONTEXT" });
   if (res.ok) {
     detectedContext = res.context;
-    // Auto-select matching portal store if Seller ID matches!
     if (detectedContext?.sellerId && accounts.length > 0) {
       const match = accounts.find(
         (a) => a.sellerId && a.sellerId.toUpperCase() === detectedContext.sellerId.toUpperCase()
@@ -226,6 +226,31 @@ async function loadMetrics() {
   renderSkuList($("skuSearch").value);
 }
 
+async function fetchAndIngestOneLink(tabId, link, accountId) {
+  const fetched = await sendTab(tabId, { type: "FETCH_PAGE_URL", url: link.url });
+  if (!fetched.ok) {
+    log(`Fetch failed (${link.label}): ${fetched.error}`);
+    return false;
+  }
+  const ing = await sendBg({
+    type: "INGEST_TEXT_REPORT",
+    accountId,
+    fileName: fetched.fileName,
+    text: fetched.text,
+  });
+  if (!ing.ok) {
+    log(`Ingest error (${fetched.fileName}): ${ing.error}`);
+    return false;
+  }
+  const sec = ((ing.elapsedMs || 0) / 1000).toFixed(1);
+  if (ing.duplicate) {
+    log(`Skipped duplicate: ${fetched.fileName}`);
+  } else {
+    log(`Synced ${fetched.fileName} (${ing.uploadType}, ${ing.rowCount} rows) in ${sec}s → +${ing.inserted} ins / ${ing.updated} upd`);
+  }
+  return true;
+}
+
 // Event Listeners
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -271,28 +296,38 @@ $("syncInventoryBtn").addEventListener("click", async () => {
   const tab = await getActiveTab();
   if (!tab?.id) return log("No active browser tab.");
 
-  setProgress(20);
-  const scraped = await sendTab(tab.id, { type: "SCRAPE_INVENTORY" });
-  if (!scraped.ok) return log(`Scrape error: ${scraped.error}`);
-  if (!scraped.items?.length) {
-    setProgress(0);
-    return log("No inventory rows found on this page. Open Seller Central → Manage Inventory first.");
-  }
+  $("syncInventoryBtn").disabled = true;
+  setProgress(15);
+  log("Scanning all Manage Inventory pages...");
+  try {
+    const scraped = await sendTab(tab.id, { type: "SCRAPE_INVENTORY_ALL_PAGES" });
+    if (!scraped.ok) {
+      setProgress(0);
+      return log(`Scrape error: ${scraped.error}`);
+    }
+    if (!scraped.items?.length) {
+      setProgress(0);
+      return log("No inventory rows found. Open Seller Central → Manage Inventory first.");
+    }
 
-  setProgress(55);
-  log(`Found ${scraped.items.length} SKUs on page. Syncing to Portal...`);
-  const res = await sendBg({
-    type: "SYNC_CATALOG",
-    accountId: $("accountSelect").value,
-    items: scraped.items,
-  });
-  if (!res.ok) {
-    setProgress(0);
-    return log(`Sync failed: ${res.error}`);
+    setProgress(55);
+    log(`Captured ${scraped.items.length} unique SKUs across ${scraped.pagesVisited} page(s). Syncing...`);
+    const res = await sendBg({
+      type: "SYNC_CATALOG",
+      accountId: $("accountSelect").value,
+      items: scraped.items,
+    });
+    if (!res.ok) {
+      setProgress(0);
+      return log(`Sync failed: ${res.error}`);
+    }
+    setProgress(100);
+    const sec = ((res.elapsedMs || 0) / 1000).toFixed(1);
+    log(`Done in ${sec}s! ${res.total} SKUs verified: +${res.seededCosts} new Cost Sheet SKUs, ${res.updatedLedger} ledger upd, ${res.insertedLedger} ins.`);
+    sendTab(tab.id, { type: "REFRESH_OVERLAY" });
+  } finally {
+    $("syncInventoryBtn").disabled = false;
   }
-  setProgress(100);
-  log(`Catalog synced! Seeded ${res.seededCosts} new Cost Sheet SKUs, updated ${res.updatedLedger}, inserted ${res.insertedLedger} ledger rows.`);
-  sendTab(tab.id, { type: "REFRESH_OVERLAY" });
 });
 
 $("scanLinksBtn").addEventListener("click", async () => {
@@ -300,13 +335,21 @@ $("scanLinksBtn").addEventListener("click", async () => {
   if (!tab?.id) return log("No active browser tab.");
   const res = await sendTab(tab.id, { type: "SCAN_REPORT_LINKS" });
   const box = $("reportLinksBox");
-  if (!res.ok || !res.links?.length) {
+  const fetchAllBtn = $("fetchAllLinksBtn");
+  scannedLinks = res.links || [];
+
+  if (!res.ok || !scannedLinks.length) {
     box.classList.add("hidden");
-    return log("No report download links detected on this page. Open Payments → All Statements or Reports.");
+    fetchAllBtn.classList.add("hidden");
+    return log("No Flat-File report download links detected on this page. Open Payments → All Statements or Reports.");
   }
+
+  fetchAllBtn.classList.remove("hidden");
+  fetchAllBtn.textContent = `Fetch & Sync ALL (${scannedLinks.length}) Detected Reports`;
   box.classList.remove("hidden");
   box.innerHTML = "";
-  for (const link of res.links) {
+
+  for (const link of scannedLinks) {
     const row = document.createElement("div");
     row.className = "link-item";
     const span = document.createElement("span");
@@ -319,34 +362,42 @@ $("scanLinksBtn").addEventListener("click", async () => {
       const lock = updateLockStatus();
       if (!lock.canSync) return log(lock.reason);
       btn.disabled = true;
-      btn.textContent = "Fetching...";
-      setProgress(25);
-      const fetched = await sendTab(tab.id, { type: "FETCH_PAGE_URL", url: link.url });
-      if (!fetched.ok) {
-        setProgress(0);
-        btn.disabled = false;
-        btn.textContent = "Retry";
-        return log(`Fetch failed: ${fetched.error}`);
-      }
-      setProgress(60);
-      const ing = await sendBg({
-        type: "INGEST_TEXT_REPORT",
-        accountId: $("accountSelect").value,
-        fileName: fetched.fileName,
-        text: fetched.text,
-      });
-      setProgress(100);
-      btn.textContent = ing.ok ? "Done" : "Failed";
-      if (!ing.ok) log(`Ingest error: ${ing.error}`);
-      else if (ing.duplicate) log(`Skipped duplicate report: ${fetched.fileName}`);
-      else log(`Synced ${fetched.fileName} (${ing.uploadType}): +${ing.inserted} inserted, ${ing.updated} updated.`);
+      btn.textContent = "Syncing...";
+      setProgress(35);
+      const ok = await fetchAndIngestOneLink(tab.id, link, $("accountSelect").value);
+      setProgress(ok ? 100 : 0);
+      btn.textContent = ok ? "Done" : "Retry";
+      if (!ok) btn.disabled = false;
       sendTab(tab.id, { type: "REFRESH_OVERLAY" });
     });
     row.appendChild(span);
     row.appendChild(btn);
     box.appendChild(row);
   }
-  log(`Detected ${res.links.length} report link(s) on current page.`);
+  log(`Detected ${scannedLinks.length} Flat-File report link(s) on page.`);
+});
+
+$("fetchAllLinksBtn").addEventListener("click", async () => {
+  const lock = updateLockStatus();
+  if (!lock.canSync) return log(lock.reason);
+  const tab = await getActiveTab();
+  if (!tab?.id || !scannedLinks.length) return;
+
+  const accountId = $("accountSelect").value;
+  $("fetchAllLinksBtn").disabled = true;
+  let success = 0;
+  try {
+    for (let i = 0; i < scannedLinks.length; i++) {
+      setProgress(((i + 0.2) / scannedLinks.length) * 100);
+      const ok = await fetchAndIngestOneLink(tab.id, scannedLinks[i], accountId);
+      if (ok) success++;
+      setProgress(((i + 1) / scannedLinks.length) * 100);
+    }
+    log(`Batch complete: ${success}/${scannedLinks.length} report(s) synced cleanly.`);
+    sendTab(tab.id, { type: "REFRESH_OVERLAY" });
+  } finally {
+    $("fetchAllLinksBtn").disabled = false;
+  }
 });
 
 $("fileInput").addEventListener("change", async (e) => {
@@ -358,7 +409,7 @@ $("fileInput").addEventListener("change", async (e) => {
   const accountId = $("accountSelect").value;
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
-    setProgress(((i + 0.3) / files.length) * 100);
+    setProgress(((i + 0.25) / files.length) * 100);
     const text = await file.text();
     const res = await sendBg({
       type: "INGEST_TEXT_REPORT",
@@ -366,9 +417,10 @@ $("fileInput").addEventListener("change", async (e) => {
       fileName: file.name,
       text,
     });
+    const sec = ((res.elapsedMs || 0) / 1000).toFixed(1);
     if (!res.ok) log(`Error (${file.name}): ${res.error}`);
     else if (res.duplicate) log(`Skipped duplicate: ${file.name}`);
-    else log(`Synced ${file.name} (${res.uploadType}): +${res.inserted} inserted, ${res.updated} updated, ${res.skipped} skipped.`);
+    else log(`Synced ${file.name} (${res.uploadType}, ${res.rowCount} rows) in ${sec}s → +${res.inserted} ins, ${res.updated} upd, ${res.skipped} skip.`);
     setProgress(((i + 1) / files.length) * 100);
   }
   const tab = await getActiveTab();
@@ -385,7 +437,6 @@ $("overlayToggle").addEventListener("change", async (e) => {
 $("refreshMetricsBtn").addEventListener("click", loadMetrics);
 $("skuSearch").addEventListener("input", (e) => renderSkuList(e.target.value));
 
-// Init
 (async () => {
   const cfg = await chrome.storage.local.get({
     portalUrl: "http://localhost:3000",

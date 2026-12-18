@@ -134,34 +134,127 @@ function pick(row: Record<string, unknown>, keys: string[]): unknown {
   return undefined;
 }
 
+const KNOWN_HEADER_MARKERS = [
+  "settlement id",
+  "amount type",
+  "amount description",
+  "date time",
+  "amazon order id",
+  "order id",
+  "order status",
+  "return date",
+  "return reason",
+  "advertised sku",
+  "impressions",
+  "afn warehouse quantity",
+  "afn fulfillable quantity",
+  "fnsku",
+  "sessions",
+  "buy box percentage",
+  "featured offer buy box percentage",
+  "product cost",
+  "seller sku",
+];
+
+function findHeaderRowIndex(aoa: unknown[][]): number {
+  const limit = Math.min(aoa.length, 20);
+  for (let i = 0; i < limit; i++) {
+    const cells = (aoa[i] || []).map((c) => normKey(str(c)));
+    if (cells.length < 3) continue;
+    const hits = cells.filter((c) => KNOWN_HEADER_MARKERS.includes(c)).length;
+    if (hits >= 1 && (cells.includes("sku") || cells.includes("seller sku") || hits >= 2)) {
+      return i;
+    }
+  }
+  return 0;
+}
+
 export function detectAmzUploadType(headers: string[], fileName: string): AmzUploadType {
   const hSet = new Set(headers.map(normKey));
   const fn = fileName.toLowerCase();
-  if (hSet.has("settlement id") || hSet.has("amount type") || hSet.has("amount description")) return "settlement";
+  if (hSet.has("settlement id") || hSet.has("amount type") || hSet.has("amount description") || (hSet.has("date time") && hSet.has("product sales"))) {
+    return "settlement";
+  }
   if (hSet.has("amazon order id") || hSet.has("order status")) return "orders";
   if (hSet.has("return date") || hSet.has("return reason") || fn.includes("return")) return "returns";
   if (hSet.has("advertised sku") || hSet.has("spend") || hSet.has("impressions") || fn.includes("sponsored")) return "ads";
-  if (hSet.has("afn warehouse quantity") || hSet.has("fc transfer") || hSet.has("fnsku") || fn.includes("ledger") || fn.includes("inventory")) return "inventory";
-  if (hSet.has("sessions") || hSet.has("buy box percentage") || hSet.has("unit session percentage")) return "business";
+  if (hSet.has("afn warehouse quantity") || hSet.has("afn fulfillable quantity") || hSet.has("fc transfer") || hSet.has("fnsku") || fn.includes("ledger") || fn.includes("inventory")) {
+    return "inventory";
+  }
+  if (hSet.has("sessions") || hSet.has("buy box percentage") || hSet.has("featured offer buy box percentage") || hSet.has("unit session percentage")) {
+    return "business";
+  }
   return "cost_sheet";
 }
 
 export function parseAmzWorkbook(buffer: ArrayBuffer, fileName: string, forcedType?: AmzUploadType) {
-  const wb = XLSX.read(buffer, { type: "array", FS: fileName.endsWith(".txt") || fileName.endsWith(".tsv") ? "\t" : undefined });
+  const wb = XLSX.read(buffer, {
+    type: "array",
+    FS: fileName.endsWith(".txt") || fileName.endsWith(".tsv") ? "\t" : undefined,
+  });
   const ws = wb.Sheets[wb.SheetNames[0]];
-  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: "" });
-  const headers = rawRows.length > 0 ? Object.keys(rawRows[0]) : [];
+  const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "" });
+  const headerIdx = findHeaderRowIndex(aoa);
+  const rawHeaders = (aoa[headerIdx] || []).map((h) => str(h));
+  const headers = rawHeaders.filter(Boolean);
   const uploadType = forcedType ?? detectAmzUploadType(headers, fileName);
 
-  const normRows = rawRows.map((r) => {
+  const normRows: Record<string, unknown>[] = [];
+  for (let r = headerIdx + 1; r < aoa.length; r++) {
+    const arr = aoa[r] || [];
+    if (!arr.some((cell) => str(cell) !== "")) continue;
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(r)) out[normKey(k)] = v;
-    return out;
-  });
+    for (let c = 0; c < rawHeaders.length; c++) {
+      const hk = normKey(rawHeaders[c]);
+      if (hk) out[hk] = arr[c] ?? "";
+    }
+    normRows.push(out);
+  }
 
   if (uploadType === "settlement") {
     const lines: AmzNormalizedSettlementLine[] = [];
+    const hSet = new Set(headers.map(normKey));
+    const isDateRangeFormat = !hSet.has("amount type") && hSet.has("product sales");
+
     for (const r of normRows) {
+      if (isDateRangeFormat) {
+        // Date Range Transaction CSV wide format -> normalize into long settlement lines
+        const sid = str(pick(r, ["settlement id"])) || "DATE_RANGE";
+        const postedDate = normDate(pick(r, ["date time", "posted date"]));
+        const tx = str(pick(r, ["type", "transaction type"])) || "Order";
+        const orderId = str(pick(r, ["order id"])) || null;
+        const sku = str(pick(r, ["sku", "seller sku"])) || null;
+        const qty = Math.round(num(pick(r, ["quantity"])));
+        const isRefund = tx.toLowerCase().includes("refund");
+
+        const pushField = (val: number, amountType: string, amountDescription: string, bucket: AmzBucket) => {
+          if (val === 0) return;
+          lines.push({
+            settlementId: sid,
+            depositDate: postedDate,
+            postedDate,
+            transactionType: tx,
+            orderId,
+            sku,
+            amountType,
+            amountDescription,
+            bucket,
+            amount: val,
+            quantity: bucket === "principal" ? qty : 0,
+          });
+        };
+
+        pushField(num(pick(r, ["product sales"])), "ItemPrice", "Principal", isRefund ? "refund_principal" : "principal");
+        pushField(num(pick(r, ["shipping credits"])), "ItemPrice", "Shipping", "shipping_fee");
+        pushField(num(pick(r, ["selling fees"])), "ItemFees", "Commission", "referral_fee");
+        pushField(num(pick(r, ["fba fees"])), "ItemFees", "FBAPerUnitFulfillmentFee", "fba_fee");
+        pushField(num(pick(r, ["other transaction fees"])), "ItemFees", "FixedClosingFee", "closing_fee");
+        pushField(num(pick(r, ["tcs"])), "ItemRelatedFee", "TCS", "tcs");
+        pushField(num(pick(r, ["tds"])), "ItemRelatedFee", "TDS", "tds");
+        pushField(num(pick(r, ["other"])), "Other-Transaction", "Other", "other");
+        continue;
+      }
+
       const amountType = str(pick(r, ["amount type"]));
       const amountDescription = str(pick(r, ["amount description"]));
       if (!amountType && !amountDescription) continue;

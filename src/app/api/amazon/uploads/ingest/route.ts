@@ -13,6 +13,16 @@ import {
 } from "@/db/schema";
 import { resolveAuthorizedAmzAccount } from "@/lib/amazon/ext-auth";
 
+async function runBatchStatements<T>(db: ReturnType<typeof getDb>, statements: T[], size = 80) {
+  for (let i = 0; i < statements.length; i += size) {
+    const slice = statements.slice(i, i + size);
+    if (slice.length > 0) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await db.batch(slice as [any, ...any[]]);
+    }
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -36,7 +46,6 @@ export async function POST(req: Request) {
     const db = getDb();
     const now = new Date();
 
-    // Check fileHash duplicate on first chunk so repeat uploads/syncs of identical files don't double-count
     if (fileHash && chunkIndex === 0 && !forceReplace) {
       const existingBatch = await db
         .select({ id: amzUploadBatches.id })
@@ -66,9 +75,11 @@ export async function POST(req: Request) {
           : [];
 
       if (replaceIds.length > 0) {
-        await db
-          .delete(amzSettlementLines)
-          .where(and(eq(amzSettlementLines.accountId, accountId), inArray(amzSettlementLines.settlementId, replaceIds)));
+        for (let i = 0; i < replaceIds.length; i += 100) {
+          await db
+            .delete(amzSettlementLines)
+            .where(and(eq(amzSettlementLines.accountId, accountId), inArray(amzSettlementLines.settlementId, replaceIds.slice(i, i + 100))));
+        }
       }
 
       const rows = incoming.map((l) => ({
@@ -107,6 +118,7 @@ export async function POST(req: Request) {
       }
 
       const toInsert: (typeof amzOrders.$inferInsert)[] = [];
+      const updateOps = [];
       for (const o of incoming) {
         const orderId = String(o.orderId ?? "").trim();
         const sku = String(o.sku ?? "").trim();
@@ -127,13 +139,14 @@ export async function POST(req: Request) {
         };
         const existingId = existingMap.get(k);
         if (existingId && existingId !== "pending") {
-          await db.update(amzOrders).set(payload).where(eq(amzOrders.id, existingId));
+          updateOps.push(db.update(amzOrders).set(payload).where(eq(amzOrders.id, existingId)));
           updated++;
         } else if (!existingId) {
           existingMap.set(k, "pending");
           toInsert.push({ id: crypto.randomUUID(), ...payload });
         }
       }
+      await runBatchStatements(db, updateOps);
       for (let i = 0; i < toInsert.length; i += 200) {
         await db.insert(amzOrders).values(toInsert.slice(i, i + 200));
       }
@@ -189,6 +202,7 @@ export async function POST(req: Request) {
       }
 
       const toInsert: (typeof amzAds.$inferInsert)[] = [];
+      const updateOps = [];
       for (const a of incoming) {
         const reportDate = a.reportDate ? String(a.reportDate) : null;
         const campaignName = a.campaignName ? String(a.campaignName) : null;
@@ -207,13 +221,14 @@ export async function POST(req: Request) {
         };
         const existingId = existingMap.get(k);
         if (existingId && existingId !== "pending") {
-          await db.update(amzAds).set(payload).where(eq(amzAds.id, existingId));
+          updateOps.push(db.update(amzAds).set(payload).where(eq(amzAds.id, existingId)));
           updated++;
         } else if (!existingId) {
           existingMap.set(k, "pending");
           toInsert.push({ id: crypto.randomUUID(), ...payload });
         }
       }
+      await runBatchStatements(db, updateOps);
       for (let i = 0; i < toInsert.length; i += 200) {
         await db.insert(amzAds).values(toInsert.slice(i, i + 200));
       }
@@ -225,6 +240,7 @@ export async function POST(req: Request) {
         .where(eq(amzInventoryLedger.accountId, accountId));
       const existingMap = new Map(existingRows.map((e) => [e.sku.toLowerCase().trim(), e]));
       const toInsert: (typeof amzInventoryLedger.$inferInsert)[] = [];
+      const updateOps = [];
 
       for (const l of body.ledger as Record<string, unknown>[]) {
         const sku = String(l.sku ?? "").trim();
@@ -253,7 +269,7 @@ export async function POST(req: Request) {
             patch.buyBoxPct = Number(l.buyBoxPct ?? prev.buyBoxPct);
             patch.unitSessionPct = Number(l.unitSessionPct ?? prev.unitSessionPct);
           }
-          await db.update(amzInventoryLedger).set(patch).where(eq(amzInventoryLedger.id, prev.id));
+          updateOps.push(db.update(amzInventoryLedger).set(patch).where(eq(amzInventoryLedger.id, prev.id)));
           updated++;
         } else {
           const row: typeof amzInventoryLedger.$inferSelect = {
@@ -280,6 +296,7 @@ export async function POST(req: Request) {
           toInsert.push(row);
         }
       }
+      await runBatchStatements(db, updateOps);
       for (let i = 0; i < toInsert.length; i += 200) {
         await db.insert(amzInventoryLedger).values(toInsert.slice(i, i + 200));
       }

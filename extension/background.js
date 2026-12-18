@@ -1,6 +1,7 @@
 importScripts("shared/amz-parser.js");
 
-const CHUNK_SIZE = 350;
+const CHUNK_SIZE = 500;
+const PARALLEL_CONCURRENCY = 3;
 let metricsCache = { accountId: null, fetchedAt: 0, data: null };
 
 if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
@@ -21,7 +22,7 @@ function cleanUrl(u) {
   return String(u || "").trim().replace(/\/+$/, "");
 }
 
-async function apiFetch(path, options = {}) {
+async function apiFetch(path, options = {}, retries = 2) {
   const cfg = await getConfig();
   const base = cleanUrl(cfg.portalUrl);
   if (!base) throw new Error("Portal URL is not configured");
@@ -33,27 +34,53 @@ async function apiFetch(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const res = await fetch(`${base}${path}`, {
-    ...options,
-    headers,
-  });
-  const text = await res.text();
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`Unexpected response (${res.status}): ${text.slice(0, 140)}`);
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(`${base}${path}`, { ...options, headers });
+      const text = await res.text();
+      let json;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error(`Unexpected response (${res.status}): ${text.slice(0, 140)}`);
+      }
+      if (!res.ok) {
+        if (res.status >= 500 && attempt < retries) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      return json;
+    } catch (err) {
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
   }
-  if (!res.ok) {
-    throw new Error(json.error || `HTTP ${res.status}`);
-  }
-  return json;
 }
 
-async function ingestParsedReport({ accountId, fileName, text, forcedType, onProgress }) {
+async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
+  const t0 = Date.now();
   const parsed = self.NextonAmzParser.parseAmazonReportText(text, fileName, forcedType);
+  if (parsed?.isUnsupportedFormat) {
+    return {
+      ok: false,
+      error: `${fileName} is XML/HTML, not Flat File V2 / CSV / TSV. Download "Flat File V2" instead.`,
+    };
+  }
   if (!parsed || parsed.rowCount === 0) {
-    return { ok: true, rowCount: 0, inserted: 0, updated: 0, skipped: 0, uploadType: parsed?.uploadType || "unknown" };
+    return {
+      ok: true,
+      rowCount: 0,
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+      uploadType: parsed?.uploadType || "unknown",
+      elapsedMs: Date.now() - t0,
+    };
   }
 
   const fileHash = await self.NextonAmzParser.sha256Text(text);
@@ -67,13 +94,10 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType, onPro
   let totalInserted = 0;
   let totalUpdated = 0;
   let totalSkipped = 0;
-  let duplicate = false;
 
-  for (let c = 0; c < totalChunks; c++) {
+  const sendChunk = async (c) => {
     const slice = items.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
-    if (onProgress) onProgress(c + 1, totalChunks, parsed.uploadType);
-
-    const res = await apiFetch("/api/amazon/uploads/ingest", {
+    return apiFetch("/api/amazon/uploads/ingest", {
       method: "POST",
       body: JSON.stringify({
         accountId,
@@ -87,29 +111,65 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType, onPro
         [parsed.payloadKey]: slice,
       }),
     });
+  };
 
-    if (res.duplicate) {
-      duplicate = true;
-      break;
+  // Chunk 0 first (checks fileHash duplicate & cleans up replaceSettlementIds)
+  const firstRes = await sendChunk(0);
+  if (firstRes.duplicate) {
+    return {
+      ok: true,
+      duplicate: true,
+      uploadType: parsed.uploadType,
+      rowCount: parsed.rowCount,
+      inserted: 0,
+      updated: 0,
+      skipped: parsed.rowCount,
+      elapsedMs: Date.now() - t0,
+    };
+  }
+  totalInserted += firstRes.inserted || 0;
+  totalUpdated += firstRes.updated || 0;
+  totalSkipped += firstRes.skipped || 0;
+
+  // Middle chunks (1 .. totalChunks - 2) in parallel batches for speed
+  if (totalChunks > 2) {
+    for (let idx = 1; idx < totalChunks - 1; idx += PARALLEL_CONCURRENCY) {
+      const batchIndices = [];
+      for (let j = idx; j < Math.min(idx + PARALLEL_CONCURRENCY, totalChunks - 1); j++) {
+        batchIndices.push(j);
+      }
+      const results = await Promise.all(batchIndices.map((c) => sendChunk(c)));
+      for (const r of results) {
+        totalInserted += r.inserted || 0;
+        totalUpdated += r.updated || 0;
+        totalSkipped += r.skipped || 0;
+      }
     }
-    totalInserted += res.inserted || 0;
-    totalUpdated += res.updated || 0;
-    totalSkipped += res.skipped || 0;
+  }
+
+  // Final chunk last (logs batch + updates lastSyncedAt)
+  if (totalChunks > 1) {
+    const lastRes = await sendChunk(totalChunks - 1);
+    totalInserted += lastRes.inserted || 0;
+    totalUpdated += lastRes.updated || 0;
+    totalSkipped += lastRes.skipped || 0;
   }
 
   metricsCache = { accountId: null, fetchedAt: 0, data: null };
   return {
     ok: true,
-    duplicate,
+    duplicate: false,
     uploadType: parsed.uploadType,
     rowCount: parsed.rowCount,
     inserted: totalInserted,
     updated: totalUpdated,
     skipped: totalSkipped,
+    chunks: totalChunks,
+    elapsedMs: Date.now() - t0,
   };
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     try {
       if (msg.type === "VERIFY_CONNECTION") {
@@ -128,14 +188,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "SYNC_CATALOG") {
+        const t0 = Date.now();
         const items = Array.isArray(msg.items) ? msg.items : [];
-        const totalChunks = Math.max(1, Math.ceil(items.length / 300));
+        const totalChunks = Math.max(1, Math.ceil(items.length / 400));
         let seededCosts = 0;
         let insertedLedger = 0;
         let updatedLedger = 0;
 
         for (let c = 0; c < totalChunks; c++) {
-          const slice = items.slice(c * 300, (c + 1) * 300);
+          const slice = items.slice(c * 400, (c + 1) * 400);
           const res = await apiFetch("/api/amazon/extension/catalog-sync", {
             method: "POST",
             body: JSON.stringify({
@@ -150,7 +211,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           updatedLedger += res.updatedLedger || 0;
         }
         metricsCache = { accountId: null, fetchedAt: 0, data: null };
-        sendResponse({ ok: true, seededCosts, insertedLedger, updatedLedger, total: items.length });
+        sendResponse({
+          ok: true,
+          seededCosts,
+          insertedLedger,
+          updatedLedger,
+          total: items.length,
+          elapsedMs: Date.now() - t0,
+        });
         return;
       }
 
@@ -173,7 +241,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
 
-        // Verify Seller ID safety lock before returning metrics to Seller Central overlay
         const verifyData = await apiFetch("/api/amazon/extension/verify");
         const acc = (verifyData.accounts || []).find((a) => a.id === accountId);
         if (!acc) {
@@ -200,7 +267,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
 
-        const data = await apiFetch(`/api/amazon/extension/sku-metrics?accountId=${encodeURIComponent(accountId)}&month=${encodeURIComponent(msg.month || "all")}`);
+        const data = await apiFetch(
+          `/api/amazon/extension/sku-metrics?accountId=${encodeURIComponent(accountId)}&month=${encodeURIComponent(msg.month || "all")}`
+        );
         metricsCache = { accountId, fetchedAt: now, data };
         sendResponse({ ok: true, data });
         return;

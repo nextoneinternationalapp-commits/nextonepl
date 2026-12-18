@@ -1,6 +1,6 @@
 // Content Script running on sellercentral.amazon.in & advertising.amazon.in
 // 1) Detects logged-in Seller ID / Merchant Token
-// 2) Extracts Manage Inventory SKUs & report download links on seller request
+// 2) Extracts Manage Inventory SKUs across ALL pages + Report Flat File V2 links
 // 3) Injects live Nexton P&L Profit & Break-Even badges + price guardrails
 
 (function () {
@@ -14,14 +14,12 @@
     let sellerId = null;
     let storeName = null;
 
-    // 1. URL query params
     const urlParams = new URLSearchParams(location.search);
     const paramId = urlParams.get("merchantId") || urlParams.get("sellerId") || urlParams.get("mons_sel_dir_mcid");
     if (paramId && /^A[A-Z0-9]{8,20}$/i.test(paramId)) {
       sellerId = paramId.toUpperCase();
     }
 
-    // 2. Meta / DOM attributes / inline scripts
     if (!sellerId) {
       const metaMerchant = document.querySelector('meta[name*="merchant" i], meta[name*="seller" i]');
       if (metaMerchant) {
@@ -32,7 +30,7 @@
     }
 
     if (!sellerId) {
-      const htmlSnippet = document.documentElement.innerHTML.slice(0, 120000);
+      const htmlSnippet = document.documentElement.innerHTML.slice(0, 140000);
       const patterns = [
         /"merchantId"\s*:\s*"(A[A-Z0-9]{10,18})"/,
         /"sellerId"\s*:\s*"(A[A-Z0-9]{10,18})"/,
@@ -48,7 +46,6 @@
       }
     }
 
-    // 3. Store switcher text
     const switcher = document.querySelector(
       '#sc-mkt-switcher-select option:checked, [data-test-id="merchant-picker"], .sc-mkt-switcher-text, #partner-switcher-button'
     );
@@ -66,11 +63,10 @@
     return { host: HOST, url: location.href, sellerId, storeName, pageType };
   }
 
-  function scrapeInventoryPage() {
+  function scrapeCurrentInventoryPage() {
     const items = [];
     const seen = new Set();
 
-    // Strategy 1: Classic & React Seller Central Inventory rows (data-sku / tr / grid rows)
     const rowSelectors = [
       "tr[data-sku]",
       "[data-sku]",
@@ -96,14 +92,11 @@
           const asinMatch = text.match(/\b(B0[A-Z0-9]{8})\b/);
           if (asinMatch) asin = asinMatch[1];
         }
-
         if (!sku && asin) {
           const skuMatch = text.match(/SKU[:\s]+([A-Za-z0-9._\-\/]+)/i);
           if (skuMatch) sku = skuMatch[1];
         }
         if (!sku || seen.has(sku.toLowerCase())) continue;
-
-        // Avoid table header rows
         if (sku.toLowerCase() === "sku" || sku.toLowerCase() === "seller sku") continue;
 
         seen.add(sku.toLowerCase());
@@ -123,20 +116,61 @@
         const priceMatch = text.match(/₹\s*([\d,]+(?:\.\d{1,2})?)/);
         if (priceMatch) price = parseFloat(priceMatch[1].replace(/,/g, "")) || 0;
 
-        items.push({
-          sku,
-          asin: asin || null,
-          fnsku: null,
-          productName,
-          fulfilmentType,
-          availableQty,
-          price,
-        });
+        items.push({ sku, asin: asin || null, fnsku: null, productName, fulfilmentType, availableQty, price });
       }
       if (items.length > 0) break;
     }
 
     return items;
+  }
+
+  function findNextInventoryButton() {
+    const candidates = [
+      "li.a-last:not(.a-disabled) a",
+      'button[aria-label*="next" i]:not([disabled])',
+      'a[aria-label*="next" i]:not([aria-disabled="true"])',
+      '[data-test-id="pagination-next"]:not([disabled])',
+      ".mt-pagination-next:not(.disabled)",
+    ];
+    for (const sel of candidates) {
+      const btn = document.querySelector(sel);
+      if (btn && btn.offsetParent !== null) return btn;
+    }
+    return null;
+  }
+
+  async function scrapeAllInventoryPages() {
+    const allMap = new Map();
+    let pagesVisited = 0;
+    const maxPages = 50;
+
+    while (pagesVisited < maxPages) {
+      pagesVisited++;
+      const pageItems = scrapeCurrentInventoryPage();
+      const firstSku = pageItems[0]?.sku || "";
+      for (const item of pageItems) {
+        allMap.set(item.sku.toLowerCase(), item);
+      }
+
+      const nextBtn = findNextInventoryButton();
+      if (!nextBtn) break;
+
+      nextBtn.click();
+      // Wait for next page rows to change (up to 4s)
+      let changed = false;
+      for (let t = 0; t < 16; t++) {
+        await new Promise((r) => setTimeout(r, 250));
+        const nextItems = scrapeCurrentInventoryPage();
+        const nextFirst = nextItems[0]?.sku || "";
+        if (nextFirst && nextFirst !== firstSku) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) break;
+    }
+
+    return { items: Array.from(allMap.values()), pagesVisited };
   }
 
   function scanReportLinks() {
@@ -151,9 +185,13 @@
 
       const fullUrl = new URL(href, location.origin).href;
       const lower = (fullUrl + " " + label).toLowerCase();
+      // Skip XML links (we want Flat File V2 / TSV / CSV)
+      if (lower.includes("xml") && !lower.includes("flat")) continue;
+
       const looksLikeReport =
-        lower.includes("download") ||
+        lower.includes("flat file v2") ||
         lower.includes("flatfile") ||
+        lower.includes("download") ||
         lower.includes("settlement") ||
         lower.includes("report") ||
         lower.endsWith(".txt") ||
@@ -162,12 +200,15 @@
 
       if (!looksLikeReport || seen.has(fullUrl)) continue;
       seen.add(fullUrl);
+      const priority = lower.includes("v2") || lower.includes("flat") ? 1 : 2;
       links.push({
         url: fullUrl,
         label: label || fullUrl.split("/").pop() || "Report",
+        priority,
       });
     }
-    return links.slice(0, 30);
+    links.sort((a, b) => a.priority - b.priority);
+    return links.slice(0, 40);
   }
 
   async function fetchReportTextFromPage(url) {
@@ -231,7 +272,6 @@
       const target = row.querySelector('[data-column="sku"], .mt-sku, td:nth-child(3), td:first-child') || row;
       target.appendChild(buildBadge(metric));
 
-      // Attach live break-even guardrail to price inputs in this row
       if (metric.breakEvenPrice !== null) {
         const priceInputs = row.querySelectorAll('input[type="text"], input[type="number"]');
         for (const inp of priceInputs) {
@@ -295,7 +335,6 @@
     );
   }
 
-  // Listen to Side Panel commands
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     (async () => {
       try {
@@ -304,8 +343,13 @@
           return;
         }
         if (msg.type === "SCRAPE_INVENTORY") {
-          const items = scrapeInventoryPage();
-          sendResponse({ ok: true, items, context: detectSellerContext() });
+          const items = scrapeCurrentInventoryPage();
+          sendResponse({ ok: true, items, pagesVisited: 1, context: detectSellerContext() });
+          return;
+        }
+        if (msg.type === "SCRAPE_INVENTORY_ALL_PAGES") {
+          const res = await scrapeAllInventoryPages();
+          sendResponse({ ok: true, ...res, context: detectSellerContext() });
           return;
         }
         if (msg.type === "SCAN_REPORT_LINKS") {
@@ -332,13 +376,12 @@
     return true;
   });
 
-  // Initial overlay + mutation observer for React SPA table updates
   refreshOverlayMetrics();
   let debounceTimer = null;
   const observer = new MutationObserver(() => {
     if (!overlayEnabled || metricsBySku.size === 0) return;
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(injectInventoryOverlays, 600);
+    debounceTimer = setTimeout(injectInventoryOverlays, 500);
   });
   observer.observe(document.body, { childList: true, subtree: true });
 })();

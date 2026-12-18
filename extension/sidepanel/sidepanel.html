@@ -12,14 +12,13 @@
       <div class="logo-dot">N</div>
       <div>
         <div class="brand-title">Nexton P&amp;L</div>
-        <div class="brand-sub">Amazon India Extension Bridge</div>
+        <div class="brand-sub">Amazon India Fast Extension Bridge</div>
       </div>
     </div>
     <button id="openPortalBtn" class="btn-ghost" title="Open Amazon Dashboard">Portal ↗</button>
   </header>
 
   <main class="container">
-    <!-- 1. Connection Card -->
     <section class="card">
       <div class="card-head">
         <h2>Portal Connection</h2>
@@ -39,7 +38,6 @@
       </div>
     </section>
 
-    <!-- 2. Account Safety Lock Card -->
     <section class="card">
       <div class="card-head">
         <h2>Account Routing &amp; Safety Lock</h2>
@@ -59,23 +57,24 @@
       </button>
     </section>
 
-    <!-- Tabs -->
     <div class="tabs">
       <button class="tab active" data-tab="sync">Sync to Portal</button>
       <button class="tab" data-tab="profit">Live Profit &amp; Overlay</button>
     </div>
 
-    <!-- Tab 1: Sync -->
     <section id="tab-sync" class="tab-panel active">
       <div class="card">
-        <h2>A. Sync Directly from Seller Central</h2>
-        <p class="muted">Seller-activated: reads the open Amazon tab and pushes chunked data straight to Turso DB.</p>
+        <h2>A. Fast Sync Directly from Seller Central</h2>
+        <p class="muted">Seller-activated: reads all pages, chunks in parallel (500 rows/req), and verifies 0 missing rows.</p>
         <div class="stack">
           <button id="syncInventoryBtn" class="btn-primary full">
-            1. Sync Open Manage Inventory SKUs
+            1. Sync ALL Manage Inventory Pages
           </button>
           <button id="scanLinksBtn" class="btn-secondary full">
-            2. Scan Page for Report Download Links
+            2. Scan Page for Flat-File Report Links
+          </button>
+          <button id="fetchAllLinksBtn" class="btn-primary full hidden">
+            Fetch &amp; Sync ALL Detected Reports
           </button>
         </div>
         <div id="reportLinksBox" class="links-box hidden"></div>
@@ -83,7 +82,7 @@
 
       <div class="card">
         <h2>B. Quick Drop Downloaded Report (.tsv / .csv / .txt)</h2>
-        <p class="muted">Auto-detects Settlement V2, All Orders, Returns, Ads, Inventory &amp; Business Reports.</p>
+        <p class="muted">Supports Settlement V2, Date Range Transaction CSV, All Orders, Returns, Ads &amp; Business Reports.</p>
         <label class="dropzone">
           <span>Click to Select Amazon Report File(s)</span>
           <input id="fileInput" type="file" multiple accept=".csv,.tsv,.txt" hidden />
@@ -92,7 +91,7 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>Sync Status</h2>
+          <h2>Sync Status &amp; Speed</h2>
           <span id="syncPercent" class="mono muted">0%</span>
         </div>
         <div class="progress-track"><div id="progressBar" class="progress-fill"></div></div>
@@ -100,7 +99,6 @@
       </div>
     </section>
 
-    <!-- Tab 2: Profit & Overlay -->
     <section id="tab-profit" class="tab-panel">
       <div class="card">
         <div class="card-head">
@@ -111,7 +109,7 @@
           </label>
         </div>
         <p class="muted">
-          Shows Net Profit/unit, Margin % &amp; Break-Even ₹ right next to each SKU in Manage Inventory, plus red alerts if you price below break-even.
+          Shows Net Profit/unit, Margin % &amp; Break-Even ₹ right next to each SKU in Manage Inventory, with red alerts below break-even.
         </p>
         <button id="refreshMetricsBtn" class="btn-secondary full">Refresh Portal Profit Data</button>
       </div>

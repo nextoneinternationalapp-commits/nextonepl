@@ -10,6 +10,7 @@ import {
   TableProperties,
   AlertCircle,
   Calculator,
+  CalendarRange,
   Store,
   Calendar,
   Menu,
@@ -31,12 +32,14 @@ import {
 
 const AMZ_NAV_ITEMS = [
   { href: "/amazon/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/amazon/cohorts", label: "Monthly Cohorts", icon: CalendarRange },
   { href: "/amazon/extension", label: "Chrome Extension", icon: Puzzle },
   { href: "/amazon/uploads", label: "Uploads", icon: UploadCloud },
   { href: "/amazon/pnl", label: "P&L Analytics", icon: TrendingUp },
   { href: "/amazon/cost-sheet", label: "Cost Sheet", icon: TableProperties },
+  { href: "/amazon/simulator", label: "Price Simulator", icon: Calculator },
   { href: "/amazon/stuck", label: "Stuck & Warehouse", icon: AlertCircle },
-  { href: "/amazon/unmapped", label: "Unmapped & Audit", icon: Calculator },
+  { href: "/amazon/unmapped", label: "Unmapped & Audit", icon: AlertCircle },
 ];
 
 function AmazonShellInner({ children }: { children: React.ReactNode }) {
