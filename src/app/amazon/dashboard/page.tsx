@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAccount } from "@/components/AccountContext";
-import { Package, AlertTriangle, CheckCircle2, UploadCloud, TrendingUp, Boxes } from "lucide-react";
+import { useAmazonAccount } from "@/components/amazon/AmazonAccountContext";
+import { Package, AlertTriangle, CheckCircle2, UploadCloud, TrendingUp, Boxes, Puzzle } from "lucide-react";
 
 export default function AmazonDashboardPage() {
-  const { selectedAccountId, selectedMonth } = useAccount();
+  const { selectedAccountId, selectedAccount, selectedMonth, setAvailableMonths } = useAmazonAccount();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
@@ -15,9 +15,14 @@ export default function AmazonDashboardPage() {
     setLoading(true);
     fetch(`/api/amazon/pnl?accountId=${selectedAccountId}&month=${selectedMonth}`)
       .then((r) => r.json())
-      .then(setData)
+      .then((d) => {
+        setData(d);
+        if (Array.isArray(d?.availableMonths)) {
+          setAvailableMonths(d.availableMonths);
+        }
+      })
       .finally(() => setLoading(false));
-  }, [selectedAccountId, selectedMonth]);
+  }, [selectedAccountId, selectedMonth, setAvailableMonths]);
 
   const s = data?.summary ?? {
     grossSales: 0,
@@ -33,18 +38,35 @@ export default function AmazonDashboardPage() {
     stuckValue: 0,
   };
   const fmt = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+  const lastSync = selectedAccount?.lastSyncedAt
+    ? new Date(selectedAccount.lastSyncedAt).toLocaleString("en-IN")
+    : "Not synced yet";
 
   return (
     <div className="space-y-5">
       <div className="rounded-2xl bg-[#232F3E] text-white p-6 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4 border-b-4 border-[#FF9900]">
         <div>
-          <div className="text-[11px] font-bold uppercase tracking-widest text-[#FF9900]">Amazon India Seller Central</div>
-          <h1 className="text-2xl font-extrabold mt-1">Amazon Executive P&amp;L Overview</h1>
-          <p className="text-xs text-slate-300 mt-1">Isolated Amazon engine • Settlement V2 + Orders + Returns + Ads + FBA Ledger</p>
+          <div className="text-[11px] font-bold uppercase tracking-widest text-[#FF9900] flex items-center gap-2">
+            <span>Amazon India Seller Central</span>
+            {selectedAccount?.sellerId && (
+              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-mono text-amber-200">
+                Seller ID: {selectedAccount.sellerId}
+              </span>
+            )}
+          </div>
+          <h1 className="text-2xl font-extrabold mt-1">
+            {selectedAccount ? `${selectedAccount.name} — P&L Overview` : "Amazon Executive P&L Overview"}
+          </h1>
+          <p className="text-xs text-slate-300 mt-1">
+            Isolated Amazon engine • Last Sync: {lastSync}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/amazon/uploads" className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF9900] hover:bg-[#e88b00] text-[#131921] px-4 py-2 text-xs font-extrabold transition">
-            <UploadCloud className="h-4 w-4" /> Upload Amazon Reports
+          <Link href="/amazon/extension" className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF9900] hover:bg-[#e88b00] text-[#131921] px-4 py-2 text-xs font-extrabold transition">
+            <Puzzle className="h-4 w-4" /> Sync via Extension
+          </Link>
+          <Link href="/amazon/uploads" className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white px-4 py-2 text-xs font-bold transition">
+            <UploadCloud className="h-4 w-4" /> Manual Uploads
           </Link>
           <Link href="/amazon/pnl" className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white px-4 py-2 text-xs font-bold transition">
             <TrendingUp className="h-4 w-4" /> SKU P&amp;L
@@ -102,7 +124,7 @@ export default function AmazonDashboardPage() {
             <Package className="h-4 w-4 text-[#232F3E]" />
           </div>
           <div className="text-xl font-extrabold text-[#131921] mt-2">{data?.rows?.length ?? 0} Active SKUs</div>
-          <div className="text-[11px] text-slate-500 mt-1">Includes Fulfilment Type (FBA/Easy Ship) &amp; ASIN</div>
+          <div className="text-[11px] text-slate-500 mt-1">Auto-seeded from Extension + Manual Costing</div>
         </Link>
       </div>
     </div>

@@ -1,0 +1,66 @@
+.nx-amz-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  z-index: 5;
+}
+
+.nx-amz-badge .nx-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.nx-amz-good {
+  background: #ecfdf5;
+  color: #065f46;
+  border-color: #a7f3d0;
+}
+.nx-amz-good .nx-dot {
+  background: #10b981;
+}
+
+.nx-amz-bad {
+  background: #fef2f2;
+  color: #991b1b;
+  border-color: #fecaca;
+}
+.nx-amz-bad .nx-dot {
+  background: #ef4444;
+}
+
+.nx-amz-warn {
+  background: #fffbeb;
+  color: #92400e;
+  border-color: #fde68a;
+}
+.nx-amz-warn .nx-dot {
+  background: #f59e0b;
+}
+.nx-amz-warn a {
+  color: #b45309;
+  font-weight: 700;
+  text-decoration: underline;
+  margin-left: 4px;
+}
+
+.nx-input-danger {
+  border: 2px solid #dc2626 !important;
+  background: #fef2f2 !important;
+}
+
+.nx-be-warn {
+  margin-top: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #dc2626;
+}

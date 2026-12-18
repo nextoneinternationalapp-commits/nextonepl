@@ -1,18 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useAccount } from "@/components/AccountContext";
+import { useAmazonAccount } from "@/components/amazon/AmazonAccountContext";
 
 export default function AmazonStuckPage() {
-  const { selectedAccountId, selectedMonth } = useAccount();
+  const { selectedAccountId, selectedMonth, setAvailableMonths } = useAmazonAccount();
   const [data, setData] = useState<any>(null);
 
   useEffect(() => {
     if (!selectedAccountId) return;
     fetch(`/api/amazon/pnl?accountId=${selectedAccountId}&month=${selectedMonth}`)
       .then((r) => r.json())
-      .then(setData);
-  }, [selectedAccountId, selectedMonth]);
+      .then((d) => {
+        setData(d);
+        if (Array.isArray(d?.availableMonths)) setAvailableMonths(d.availableMonths);
+      });
+  }, [selectedAccountId, selectedMonth, setAvailableMonths]);
 
   const stuck = data?.stuckItems ?? [];
   const ledger = data?.ledger ?? [];
@@ -61,7 +64,7 @@ export default function AmazonStuckPage() {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {ledger.length === 0 ? (
-              <tr><td colSpan={7} className="p-6 text-center text-slate-400">Upload an FBA Inventory Ledger / Reimbursements report to see warehouse holds.</td></tr>
+              <tr><td colSpan={7} className="p-6 text-center text-slate-400">Sync Manage Inventory from the Chrome Extension or upload an FBA Inventory Ledger report.</td></tr>
             ) : ledger.map((l: any) => (
               <tr key={l.id}>
                 <td className="p-2 font-bold">{l.sku}</td>

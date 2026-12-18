@@ -32,6 +32,7 @@ import {
   formatMonthLabel,
   ENABLE_SETTLED_ONLY_UI,
 } from "@/components/AccountContext";
+import { AmazonShell } from "@/components/amazon/AmazonShell";
 import { AmbientMesh3D } from "@/components/AmbientMesh3D";
 
 const NAV_ITEMS = [
@@ -667,6 +668,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  if (pathname.startsWith("/amazon")) {
+    return <AmazonShell>{children}</AmazonShell>;
+  }
   return (
     <AccountProvider>
       <ShellInner>{children}</ShellInner>

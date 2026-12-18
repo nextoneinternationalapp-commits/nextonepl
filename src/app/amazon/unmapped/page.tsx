@@ -1,18 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useAccount } from "@/components/AccountContext";
+import { useAmazonAccount } from "@/components/amazon/AmazonAccountContext";
 
 export default function AmazonUnmappedPage() {
-  const { selectedAccountId, selectedMonth } = useAccount();
+  const { selectedAccountId, selectedMonth, setAvailableMonths } = useAmazonAccount();
   const [data, setData] = useState<any>(null);
 
   useEffect(() => {
     if (!selectedAccountId) return;
     fetch(`/api/amazon/pnl?accountId=${selectedAccountId}&month=${selectedMonth}`)
       .then((r) => r.json())
-      .then(setData);
-  }, [selectedAccountId, selectedMonth]);
+      .then((d) => {
+        setData(d);
+        if (Array.isArray(d?.availableMonths)) setAvailableMonths(d.availableMonths);
+      });
+  }, [selectedAccountId, selectedMonth, setAvailableMonths]);
 
   const unmapped = data?.unmapped ?? [];
   const fmt = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;

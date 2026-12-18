@@ -16,9 +16,11 @@ export interface AmzSkuPnlRow {
   fulfilmentType: string;
   unitsSold: number;
   unitsReturned: number;
+  returnRatePct: number;
   grossSales: number;
   refunds: number;
   netSales: number;
+  avgSellingPrice: number;
   settlement: number;
   referralFee: number;
   closingFee: number;
@@ -33,7 +35,13 @@ export interface AmzSkuPnlRow {
   outputGst: number;
   adsCost: number;
   cogs: number | null;
+  landedCostPerUnit: number | null;
   netPnl: number | null;
+  netPnlPerUnit: number | null;
+  marginPct: number | null;
+  breakEvenPrice: number | null;
+  sellingGstPct: number;
+  hasCost: boolean;
   buyBoxPct: number;
   unitSessionPct: number;
   sessions: number;
@@ -49,6 +57,12 @@ export interface AmzStuckItem {
   note: string;
 }
 
+function collectMonth(set: Set<string>, d: string | null | undefined) {
+  if (!d) return;
+  const m = d.slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(m)) set.add(m);
+}
+
 export async function computeAmazonPnl(accountId: string, month?: string) {
   const db = getDb();
   const [orders, lines, returns, ads, costs, ledger] = await Promise.all([
@@ -59,6 +73,16 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
     db.select().from(amzSkuCosts).where(eq(amzSkuCosts.accountId, accountId)),
     db.select().from(amzInventoryLedger).where(eq(amzInventoryLedger.accountId, accountId)),
   ]);
+
+  const monthSet = new Set<string>();
+  for (const o of orders) collectMonth(monthSet, o.orderDate);
+  for (const l of lines) {
+    collectMonth(monthSet, l.postedDate);
+    collectMonth(monthSet, l.depositDate);
+  }
+  for (const r of returns) collectMonth(monthSet, r.returnDate);
+  for (const a of ads) collectMonth(monthSet, a.reportDate);
+  const availableMonths = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
 
   const inMonth = (d: string | null | undefined) => {
     if (!month || month === "all") return true;
@@ -127,9 +151,11 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
         fulfilmentType: c?.fulfilmentType ?? "FBA",
         unitsSold: 0,
         unitsReturned: 0,
+        returnRatePct: 0,
         grossSales: 0,
         refunds: 0,
         netSales: 0,
+        avgSellingPrice: 0,
         settlement: 0,
         referralFee: 0,
         closingFee: 0,
@@ -144,7 +170,13 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
         outputGst: 0,
         adsCost: 0,
         cogs: null,
+        landedCostPerUnit: null,
         netPnl: null,
+        netPnlPerUnit: null,
+        marginPct: null,
+        breakEvenPrice: null,
+        sellingGstPct: c?.sellingGstPct ?? 18,
+        hasCost: Boolean(c && c.productCost > 0),
         buyBoxPct: lg?.buyBoxPct ?? 0,
         unitSessionPct: lg?.unitSessionPct ?? 0,
         sessions: lg?.sessions ?? 0,
@@ -154,8 +186,14 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
     return row;
   };
 
+  // Seed SKUs from cost sheet / ledger so extension overlay knows about SKUs even before orders arrive
+  for (const c of costs) {
+    ensureSku(c.sku);
+  }
+
   for (const o of filteredOrders) {
     const row = ensureSku(o.sku);
+    if (!row.asin && o.asin) row.asin = o.asin;
     if (o.status.toLowerCase().includes("cancel")) continue;
     row.unitsSold += o.quantity;
   }
@@ -200,8 +238,17 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
 
   for (const row of allRows) {
     row.netSales = row.grossSales - row.refunds;
+    const keptUnits = Math.max(0, row.unitsSold - row.unitsReturned);
+    row.returnRatePct = row.unitsSold > 0 ? (row.unitsReturned / row.unitsSold) * 100 : 0;
+    row.avgSellingPrice = keptUnits > 0 && row.netSales > 0
+      ? row.netSales / keptUnits
+      : row.unitsSold > 0 && row.grossSales > 0
+        ? row.grossSales / row.unitsSold
+        : 0;
+
     const c = pickCost(row.sku);
     const g = (c?.sellingGstPct ?? 18) / 100;
+    row.sellingGstPct = c?.sellingGstPct ?? 18;
     row.outputGst = row.netSales > 0 ? (row.netSales * g) / (1 + g) : 0;
 
     const k = row.sku.toLowerCase().trim();
@@ -213,13 +260,35 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
       const prodEx = c.isCostWithGst ? c.productCost / (1 + (c.purchaseGstPct || 18) / 100) : c.productCost;
       const pkgEx = c.isCostWithGst ? c.packagingCost / (1 + (c.packagingGstPct || 18) / 100) : c.packagingCost;
       const landed = prodEx + pkgEx + c.freightIn + c.labourCost + c.otherCost;
-      const keptUnits = Math.max(0, row.unitsSold - row.unitsReturned);
+      row.landedCostPerUnit = landed;
+      row.hasCost = true;
+
       const returnLoss = row.unitsReturned * ((prodEx * (c.returnLossPct || 0)) / 100 + (c.rtoPackagingLoss || 0));
       row.cogs = keptUnits * landed + returnLoss;
       row.netPnl = row.settlement + row.tcs + row.tds + row.gstOnFees - row.outputGst - row.adsCost - row.cogs;
+      row.netPnlPerUnit = keptUnits > 0 ? row.netPnl / keptUnits : null;
+
+      const taxableSales = row.netSales - row.outputGst;
+      row.marginPct = taxableSales > 0 ? (row.netPnl / taxableSales) * 100 : null;
+
+      // Break-even selling price incl. GST per kept unit:
+      // Net revenue ex GST at price P = P / (1 + g)
+      // Variable referral rate rf = referralFee / grossSales (default 0.08 if no sales yet)
+      // Fixed per-unit costs = fixedFeesPerUnit + adsPerUnit + landed + returnDragPerKeptUnit
+      const denomUnits = Math.max(1, keptUnits || row.unitsSold || 1);
+      const rfRate = row.grossSales > 0 ? Math.min(0.45, Math.max(0, row.referralFee / row.grossSales)) : 0.08;
+      const fixedFeesPerUnit = (row.closingFee + row.shippingFee + row.fbaFee) / denomUnits;
+      const adsPerUnit = row.adsCost / denomUnits;
+      const retLossPerUnit = keptUnits > 0 ? returnLoss / keptUnits : 0;
+      const fixedCostExGst = landed + fixedFeesPerUnit + adsPerUnit + retLossPerUnit;
+      const slope = 1 / (1 + g) - rfRate;
+      row.breakEvenPrice = slope > 0.05 ? Math.ceil(fixedCostExGst / slope) : null;
     } else {
       row.cogs = null;
       row.netPnl = null;
+      row.netPnlPerUnit = null;
+      row.marginPct = null;
+      row.breakEvenPrice = null;
     }
   }
 
@@ -281,6 +350,7 @@ export async function computeAmazonPnl(accountId: string, month?: string) {
 
   return {
     summary,
+    availableMonths,
     rows: allRows.sort((a, b) => b.netSales - a.netSales),
     unmapped: Array.from(unmappedMap.values()),
     stuckItems,

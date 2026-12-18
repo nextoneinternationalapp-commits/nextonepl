@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexton Amazon P&amp;L</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-dot">N</div>
+      <div>
+        <div class="brand-title">Nexton P&amp;L</div>
+        <div class="brand-sub">Amazon India Extension Bridge</div>
+      </div>
+    </div>
+    <button id="openPortalBtn" class="btn-ghost" title="Open Amazon Dashboard">Portal ↗</button>
+  </header>
+
+  <main class="container">
+    <!-- 1. Connection Card -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Portal Connection</h2>
+        <span id="connPill" class="pill pill-muted">Not Connected</span>
+      </div>
+      <div class="field">
+        <label>Vercel Portal URL</label>
+        <input id="portalUrl" type="url" placeholder="https://your-portal.vercel.app" />
+      </div>
+      <div class="field">
+        <label>Workspace Key or Store Token</label>
+        <input id="extToken" type="password" placeholder="nxamz_ws_... or nxamz_..." />
+      </div>
+      <div class="row-actions">
+        <button id="connectBtn" class="btn-primary">Verify &amp; Connect</button>
+        <button id="refreshCtxBtn" class="btn-secondary">Detect Tab</button>
+      </div>
+    </section>
+
+    <!-- 2. Account Safety Lock Card -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Account Routing &amp; Safety Lock</h2>
+        <span id="lockPill" class="pill pill-muted">Waiting</span>
+      </div>
+      <div class="kv">
+        <span>Active Seller Central ID:</span>
+        <strong id="detectedSeller" class="mono">Not on Seller Central</strong>
+      </div>
+      <div class="field">
+        <label>Target Amazon Store in Portal</label>
+        <select id="accountSelect"></select>
+      </div>
+      <div id="lockWarning" class="alert hidden"></div>
+      <button id="bindSellerBtn" class="btn-secondary full hidden">
+        Bind Detected Seller ID to This Store
+      </button>
+    </section>
+
+    <!-- Tabs -->
+    <div class="tabs">
+      <button class="tab active" data-tab="sync">Sync to Portal</button>
+      <button class="tab" data-tab="profit">Live Profit &amp; Overlay</button>
+    </div>
+
+    <!-- Tab 1: Sync -->
+    <section id="tab-sync" class="tab-panel active">
+      <div class="card">
+        <h2>A. Sync Directly from Seller Central</h2>
+        <p class="muted">Seller-activated: reads the open Amazon tab and pushes chunked data straight to Turso DB.</p>
+        <div class="stack">
+          <button id="syncInventoryBtn" class="btn-primary full">
+            1. Sync Open Manage Inventory SKUs
+          </button>
+          <button id="scanLinksBtn" class="btn-secondary full">
+            2. Scan Page for Report Download Links
+          </button>
+        </div>
+        <div id="reportLinksBox" class="links-box hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>B. Quick Drop Downloaded Report (.tsv / .csv / .txt)</h2>
+        <p class="muted">Auto-detects Settlement V2, All Orders, Returns, Ads, Inventory &amp; Business Reports.</p>
+        <label class="dropzone">
+          <span>Click to Select Amazon Report File(s)</span>
+          <input id="fileInput" type="file" multiple accept=".csv,.tsv,.txt" hidden />
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Sync Status</h2>
+          <span id="syncPercent" class="mono muted">0%</span>
+        </div>
+        <div class="progress-track"><div id="progressBar" class="progress-fill"></div></div>
+        <div id="logBox" class="log-box">Ready.</div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Profit & Overlay -->
+    <section id="tab-profit" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>Seller Central Profit Overlay</h2>
+          <label class="switch">
+            <input id="overlayToggle" type="checkbox" checked />
+            <span>Active</span>
+          </label>
+        </div>
+        <p class="muted">
+          Shows Net Profit/unit, Margin % &amp; Break-Even ₹ right next to each SKU in Manage Inventory, plus red alerts if you price below break-even.
+        </p>
+        <button id="refreshMetricsBtn" class="btn-secondary full">Refresh Portal Profit Data</button>
+      </div>
+
+      <div class="card">
+        <h2>SKU / ASIN Profit Lookup</h2>
+        <input id="skuSearch" type="search" placeholder="Search SKU, ASIN, or product..." />
+        <div id="summaryMini" class="summary-mini hidden"></div>
+        <div id="skuList" class="sku-list">
+          <div class="muted">Connect portal &amp; click Refresh to inspect SKU profits.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="../shared/amz-parser.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
