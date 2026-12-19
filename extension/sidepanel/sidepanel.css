@@ -56,6 +56,21 @@ input:focus, select:focus { border-color: #FF9900; }
 .stack { display: grid; gap: 6px; }
 .full { width: 100%; }
 
+.quick-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.btn-quick {
+  background: #f8fafc;
+  color: #232F3E;
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.btn-quick:hover { border-color: #FF9900; background: #fffbeb; }
+
 button {
   border: 0; border-radius: 8px; padding: 8px 11px; font-size: 11px; font-weight: 700;
   cursor: pointer; transition: opacity 0.15s;
@@ -77,6 +92,10 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .alert {
   padding: 8px 10px; border-radius: 8px; font-size: 11px; font-weight: 600;
   background: #fef2f2; color: #991b1b; border: 1px solid #fecaca;
+}
+.alert-amber {
+  padding: 9px 10px; border-radius: 8px; font-size: 11px;
+  background: #fffbeb; color: #92400e; border: 1px solid #fde68a;
 }
 .hidden { display: none !important; }
 

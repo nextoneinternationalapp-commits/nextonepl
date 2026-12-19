@@ -1,57 +1,181 @@
 // Content Script running on sellercentral.amazon.in & advertising.amazon.in
-// 1) Detects logged-in Seller ID / Merchant Token
+// 1) Reliably detects logged-in Seller ID / Merchant Token & Store Name (even on /home)
 // 2) Extracts Manage Inventory SKUs across ALL pages + Report Flat File V2 links
 // 3) Injects live Nexton P&L Profit & Break-Even badges + price guardrails
 
 (function () {
+  if (window.__nextonAmzContentLoaded) return;
+  window.__nextonAmzContentLoaded = true;
+
   const HOST = location.hostname;
   let metricsBySku = new Map();
   let metricsByAsin = new Map();
   let portalBaseUrl = "";
   let overlayEnabled = true;
 
-  function detectSellerContext() {
-    let sellerId = null;
-    let storeName = null;
+  const MERCHANT_ID_PATTERNS = [
+    /"obfuscatedMerchantId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"marketplaceMerchantId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"merchantToken"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"merchantId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"sellerId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"directedId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"partnerId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /"encryptedMerchantId"\s*:\s*"(A[A-Z0-9]{10,18})"/i,
+    /mons_sel_dir_mcid=(A[A-Z0-9]{10,18})/i,
+    /merchantId=(A[A-Z0-9]{10,18})/i,
+    /seller=(A[A-Z0-9]{10,18})/i,
+  ];
 
-    const urlParams = new URLSearchParams(location.search);
-    const paramId = urlParams.get("merchantId") || urlParams.get("sellerId") || urlParams.get("mons_sel_dir_mcid");
-    if (paramId && /^A[A-Z0-9]{8,20}$/i.test(paramId)) {
-      sellerId = paramId.toUpperCase();
-    }
+  // Known Amazon India marketplace ID (exclude so we never confuse marketplaceId with sellerId)
+  const MARKETPLACE_IDS = new Set(["A21TJRUUN4KGV", "ATVPDKIKX0DER", "A1F83G8C2ARO7P", "A1PA6795UKMFR9"]);
 
-    if (!sellerId) {
-      const metaMerchant = document.querySelector('meta[name*="merchant" i], meta[name*="seller" i]');
-      if (metaMerchant) {
-        const c = metaMerchant.getAttribute("content") || "";
-        const m = c.match(/\b(A[A-Z0-9]{10,18})\b/);
-        if (m) sellerId = m[1];
+  function extractValidMerchantId(text) {
+    if (!text) return null;
+    for (const re of MERCHANT_ID_PATTERNS) {
+      const m = text.match(re);
+      if (m && m[1] && !MARKETPLACE_IDS.has(m[1].toUpperCase())) {
+        return m[1].toUpperCase();
       }
     }
+    return null;
+  }
 
+  function detectStoreName() {
+    const selectors = [
+      '#sc-mkt-switcher-select option:checked',
+      '[data-test-id="merchant-picker"]',
+      '[data-testid="merchant-picker"]',
+      '.sc-mkt-switcher-text',
+      '#partner-switcher-button',
+      '[class*="partner-switcher" i]',
+      '[class*="merchant-picker" i]',
+      'header button[aria-haspopup="listbox"]',
+      'nav button[aria-haspopup="menu"]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt && txt.length >= 2 && txt.length <= 60 && !/^(menu|help|settings|search)$/i.test(txt)) {
+          return txt;
+        }
+      }
+    }
+    // Look in top header for "<store> | India" or nearby text
+    const header = document.querySelector("header, #sc-nav-container, .sc-nav");
+    if (header) {
+      const links = header.querySelectorAll("button, a, span");
+      for (const el of links) {
+        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.includes("India") && txt.length > 6 && txt.length < 55) {
+          return txt.replace(/\s*\|\s*India.*/i, "").replace(/India.*/i, "").trim() || txt;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function detectSellerContext(allowRemoteLookup = true) {
+    let sellerId = null;
+    try {
+      const cached = sessionStorage.getItem("nx_detected_seller_id");
+      if (cached && /^A[A-Z0-9]{10,18}$/.test(cached) && !MARKETPLACE_IDS.has(cached)) {
+        sellerId = cached;
+      }
+    } catch {}
+
+    // 1. URL query params
     if (!sellerId) {
-      const htmlSnippet = document.documentElement.innerHTML.slice(0, 140000);
-      const patterns = [
-        /"merchantId"\s*:\s*"(A[A-Z0-9]{10,18})"/,
-        /"sellerId"\s*:\s*"(A[A-Z0-9]{10,18})"/,
-        /"directedId"\s*:\s*"(A[A-Z0-9]{10,18})"/,
-        /mons_sel_dir_mcid=(A[A-Z0-9]{10,18})/,
-      ];
-      for (const re of patterns) {
-        const match = htmlSnippet.match(re);
-        if (match) {
-          sellerId = match[1].toUpperCase();
+      const urlParams = new URLSearchParams(location.search);
+      for (const key of ["merchantId", "sellerId", "mons_sel_dir_mcid", "partnerId", "merchantToken"]) {
+        const val = (urlParams.get(key) || "").trim().toUpperCase();
+        if (/^A[A-Z0-9]{10,18}$/.test(val) && !MARKETPLACE_IDS.has(val)) {
+          sellerId = val;
           break;
         }
       }
     }
 
-    const switcher = document.querySelector(
-      '#sc-mkt-switcher-select option:checked, [data-test-id="merchant-picker"], .sc-mkt-switcher-text, #partner-switcher-button'
-    );
-    if (switcher) {
-      storeName = (switcher.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    // 2. Meta tags & DOM attributes
+    if (!sellerId) {
+      const metaEls = document.querySelectorAll('meta[name*="merchant" i], meta[name*="seller" i], [data-merchant-id], [data-seller-id]');
+      for (const el of metaEls) {
+        const raw = el.getAttribute("content") || el.getAttribute("data-merchant-id") || el.getAttribute("data-seller-id") || "";
+        const m = raw.match(/\b(A[A-Z0-9]{10,18})\b/i);
+        if (m && !MARKETPLACE_IDS.has(m[1].toUpperCase())) {
+          sellerId = m[1].toUpperCase();
+          break;
+        }
+      }
     }
+
+    // 3. Performance resource URLs (API calls made by Seller Central /home)
+    if (!sellerId && typeof performance !== "undefined" && performance.getEntriesByType) {
+      const entries = performance.getEntriesByType("resource");
+      for (const e of entries) {
+        const id = extractValidMerchantId(e.name);
+        if (id) {
+          sellerId = id;
+          break;
+        }
+      }
+    }
+
+    // 4. Full HTML & script tags
+    if (!sellerId) {
+      sellerId = extractValidMerchantId(document.documentElement.innerHTML);
+    }
+
+    // 5. localStorage / sessionStorage / cookies
+    if (!sellerId) {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i) || "";
+          const v = localStorage.getItem(k) || "";
+          if (/merchant|seller|partner|directed/i.test(k)) {
+            const m = v.match(/\b(A[A-Z0-9]{10,18})\b/);
+            if (m && !MARKETPLACE_IDS.has(m[1])) {
+              sellerId = m[1];
+              break;
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 6. Fallback: Fetch Amazon's Merchant Token page inside the active authenticated session
+    if (!sellerId && allowRemoteLookup && HOST.includes("sellercentral.amazon")) {
+      const lookupPaths = [
+        "/sw/AccountInfo/MerchantToken/step/MerchantToken",
+        "/gp/on-board/configuration/global-seller-profile/index.html",
+      ];
+      for (const p of lookupPaths) {
+        try {
+          const res = await fetch(p, { credentials: "include" });
+          if (!res.ok) continue;
+          const html = await res.text();
+          // Merchant token page renders e.g. >A1WTPNHENI9Y9G< or in JSON
+          let found = extractValidMerchantId(html);
+          if (!found) {
+            const tokenMatches = html.match(/\b(A[A-Z0-9]{12,15})\b/g) || [];
+            found = tokenMatches.find((t) => !MARKETPLACE_IDS.has(t) && /[0-9]/.test(t) && /[A-Z]/.test(t)) || null;
+          }
+          if (found) {
+            sellerId = found;
+            break;
+          }
+        } catch {}
+      }
+    }
+
+    if (sellerId) {
+      try {
+        sessionStorage.setItem("nx_detected_seller_id", sellerId);
+      } catch {}
+    }
+
+    const storeName = detectStoreName();
 
     let pageType = "other";
     const path = location.pathname.toLowerCase();
@@ -73,6 +197,7 @@
       "table#myitable tbody tr",
       ".mt-row",
       '[role="row"]',
+      "table tbody tr",
     ];
 
     for (const sel of rowSelectors) {
@@ -85,22 +210,22 @@
         let asin = node.getAttribute("data-asin") || "";
 
         if (!sku) {
-          const skuEl = node.querySelector('[data-column="sku"], .mt-sku, a[href*="sku="], [class*="sku" i]');
-          if (skuEl) sku = (skuEl.textContent || "").trim();
+          const skuEl = node.querySelector('[data-column="sku"], .mt-sku, a[href*="sku="], [class*="sku" i], [data-testid*="sku" i]');
+          if (skuEl) sku = (skuEl.textContent || "").replace(/^SKU[:\s]*/i, "").trim();
         }
         if (!asin) {
           const asinMatch = text.match(/\b(B0[A-Z0-9]{8})\b/);
           if (asinMatch) asin = asinMatch[1];
         }
         if (!sku && asin) {
-          const skuMatch = text.match(/SKU[:\s]+([A-Za-z0-9._\-\/]+)/i);
+          const skuMatch = text.match(/(?:SKU|Seller SKU)[:\s]+([A-Za-z0-9._\-\/]+)/i);
           if (skuMatch) sku = skuMatch[1];
         }
         if (!sku || seen.has(sku.toLowerCase())) continue;
-        if (sku.toLowerCase() === "sku" || sku.toLowerCase() === "seller sku") continue;
+        if (/^(sku|seller sku|msku)$/i.test(sku)) continue;
 
         seen.add(sku.toLowerCase());
-        const titleEl = node.querySelector('a[href*="/dp/"], .mt-title, [data-column="title"], [class*="title" i]');
+        const titleEl = node.querySelector('a[href*="/dp/"], a[href*="product"], .mt-title, [data-column="title"], [class*="title" i]');
         const productName = titleEl ? (titleEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140) : null;
 
         const isFba = /\b(FBA|Amazon|AFN)\b/i.test(text);
@@ -110,6 +235,9 @@
         const qtyInput = node.querySelector('input[aria-label*="quantity" i], input[name*="quantity" i], [data-column="quantity"]');
         if (qtyInput) {
           availableQty = parseInt((qtyInput.value ?? qtyInput.textContent ?? "0").replace(/[^\d]/g, ""), 10) || 0;
+        } else {
+          const qtyMatch = text.match(/Available[:\s]*(\d+)/i);
+          if (qtyMatch) availableQty = parseInt(qtyMatch[1], 10) || 0;
         }
 
         let price = 0;
@@ -156,7 +284,6 @@
       if (!nextBtn) break;
 
       nextBtn.click();
-      // Wait for next page rows to change (up to 4s)
       let changed = false;
       for (let t = 0; t < 16; t++) {
         await new Promise((r) => setTimeout(r, 250));
@@ -185,7 +312,6 @@
 
       const fullUrl = new URL(href, location.origin).href;
       const lower = (fullUrl + " " + label).toLowerCase();
-      // Skip XML links (we want Flat File V2 / TSV / CSV)
       if (lower.includes("xml") && !lower.includes("flat")) continue;
 
       const looksLikeReport =
@@ -252,13 +378,13 @@
   function injectInventoryOverlays() {
     if (!overlayEnabled || metricsBySku.size === 0) return;
 
-    const rows = document.querySelectorAll("tr[data-sku], [data-sku], table#myitable tbody tr, .mt-row");
+    const rows = document.querySelectorAll("tr[data-sku], [data-sku], table#myitable tbody tr, .mt-row, [role='row']");
     for (const row of rows) {
       if (row.querySelector(".nx-amz-badge")) continue;
       let sku = (row.getAttribute("data-sku") || "").trim();
       if (!sku) {
-        const skuEl = row.querySelector('[data-column="sku"], .mt-sku, [class*="sku" i]');
-        if (skuEl) sku = (skuEl.textContent || "").trim();
+        const skuEl = row.querySelector('[data-column="sku"], .mt-sku, [class*="sku" i], [data-testid*="sku" i]');
+        if (skuEl) sku = (skuEl.textContent || "").replace(/^SKU[:\s]*/i, "").trim();
       }
 
       const text = row.textContent || "";
@@ -319,7 +445,7 @@
       return;
     }
 
-    const ctx = detectSellerContext();
+    const ctx = await detectSellerContext(false);
     chrome.runtime.sendMessage(
       { type: "GET_SKU_METRICS", accountId: cfg.selectedAccountId, sellerId: ctx.sellerId },
       (res) => {
@@ -339,22 +465,26 @@
     (async () => {
       try {
         if (msg.type === "DETECT_CONTEXT") {
-          sendResponse({ ok: true, context: detectSellerContext() });
+          const context = await detectSellerContext(true);
+          sendResponse({ ok: true, context });
           return;
         }
         if (msg.type === "SCRAPE_INVENTORY") {
           const items = scrapeCurrentInventoryPage();
-          sendResponse({ ok: true, items, pagesVisited: 1, context: detectSellerContext() });
+          const context = await detectSellerContext(false);
+          sendResponse({ ok: true, items, pagesVisited: 1, context });
           return;
         }
         if (msg.type === "SCRAPE_INVENTORY_ALL_PAGES") {
           const res = await scrapeAllInventoryPages();
-          sendResponse({ ok: true, ...res, context: detectSellerContext() });
+          const context = await detectSellerContext(false);
+          sendResponse({ ok: true, ...res, context });
           return;
         }
         if (msg.type === "SCAN_REPORT_LINKS") {
           const links = scanReportLinks();
-          sendResponse({ ok: true, links, context: detectSellerContext() });
+          const context = await detectSellerContext(false);
+          sendResponse({ ok: true, links, context });
           return;
         }
         if (msg.type === "FETCH_PAGE_URL") {

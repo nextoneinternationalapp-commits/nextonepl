@@ -45,7 +45,11 @@
       </div>
       <div class="kv">
         <span>Active Seller Central ID:</span>
-        <strong id="detectedSeller" class="mono">Not on Seller Central</strong>
+        <strong id="detectedSeller" class="mono">Checking tab...</strong>
+      </div>
+      <div class="kv">
+        <span>Detected Store / Page:</span>
+        <span id="detectedMeta" class="muted">-</span>
       </div>
       <div class="field">
         <label>Target Amazon Store in Portal</label>
@@ -63,6 +67,17 @@
     </div>
 
     <section id="tab-sync" class="tab-panel active">
+      <div class="card">
+        <h2>Quick Open Seller Central Pages</h2>
+        <p class="muted">Jump straight to the page you want to sync (stays in your active Seller Central tab):</p>
+        <div class="quick-grid">
+          <button class="btn-quick" data-nav="https://sellercentral.amazon.in/myinventory/inventory">Manage Inventory</button>
+          <button class="btn-quick" data-nav="https://sellercentral.amazon.in/payments/past-settlements">All Statements (V2)</button>
+          <button class="btn-quick" data-nav="https://sellercentral.amazon.in/order-reports-and-feeds/reports">All Orders Reports</button>
+          <button class="btn-quick" data-nav="https://sellercentral.amazon.in/business-reports">Business Reports</button>
+        </div>
+      </div>
+
       <div class="card">
         <h2>A. Fast Sync Directly from Seller Central</h2>
         <p class="muted">Seller-activated: reads all pages, chunks in parallel (500 rows/req), and verifies 0 missing rows.</p>
@@ -118,6 +133,10 @@
         <h2>SKU / ASIN Profit Lookup</h2>
         <input id="skuSearch" type="search" placeholder="Search SKU, ASIN, or product..." />
         <div id="summaryMini" class="summary-mini hidden"></div>
+        <div id="emptySyncHint" class="alert-amber hidden">
+          No Amazon data synced for this store yet. Go to <b>Sync to Portal</b> to sync Inventory or upload Settlement V2 / Orders first.
+          <button id="goToSyncTabBtn" class="btn-primary full" style="margin-top:6px">Open Sync to Portal Tab →</button>
+        </div>
         <div id="skuList" class="sku-list">
           <div class="muted">Connect portal &amp; click Refresh to inspect SKU profits.</div>
         </div>

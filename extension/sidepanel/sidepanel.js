@@ -34,11 +34,29 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
-function sendTab(tabId, payload) {
+function isAmazonSellerTab(tab) {
+  return Boolean(
+    tab?.id &&
+      tab.url &&
+      (tab.url.includes("sellercentral.amazon") || tab.url.includes("advertising.amazon"))
+  );
+}
+
+async function ensureContentInjected(tabId) {
+  try {
+    await chrome.scripting.insertCSS({ target: { tabId }, files: ["content/overlay.css"] }).catch(() => {});
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content/seller-central.js"] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendTabRaw(tabId, payload) {
   return new Promise((resolve) => {
     chrome.tabs.sendMessage(tabId, payload, (res) => {
       if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
+        resolve({ ok: false, missingReceiver: true, error: chrome.runtime.lastError.message });
       } else {
         resolve(res || { ok: false, error: "No response from page" });
       }
@@ -46,14 +64,31 @@ function sendTab(tabId, payload) {
   });
 }
 
+async function sendTab(tabId, payload) {
+  let res = await sendTabRaw(tabId, payload);
+  if (!res.ok && res.missingReceiver) {
+    const injected = await ensureContentInjected(tabId);
+    if (injected) {
+      res = await sendTabRaw(tabId, payload);
+    }
+  }
+  return res;
+}
+
+function switchTabUi(tabName) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
+}
+
 function updateLockStatus() {
   const selectedId = $("accountSelect").value;
   const acc = accounts.find((a) => a.id === selectedId);
   const detId = detectedContext?.sellerId || null;
 
-  $("detectedSeller").textContent = detId
-    ? `${detId}${detectedContext?.storeName ? ` (${detectedContext.storeName})` : ""}`
-    : "Not detected on tab";
+  $("detectedSeller").textContent = detId ? detId : "Not detected on tab";
+  $("detectedMeta").textContent = detectedContext
+    ? `${detectedContext.storeName || "Store"} • ${detectedContext.pageType || "page"}`
+    : "Open sellercentral.amazon.in tab";
 
   const lockPill = $("lockPill");
   const warnBox = $("lockWarning");
@@ -100,7 +135,7 @@ function updateLockStatus() {
 
 async function detectActiveTab() {
   const tab = await getActiveTab();
-  if (!tab?.id || !tab.url || (!tab.url.includes("sellercentral.amazon") && !tab.url.includes("advertising.amazon"))) {
+  if (!isAmazonSellerTab(tab)) {
     detectedContext = null;
     updateLockStatus();
     return;
@@ -117,6 +152,9 @@ async function detectActiveTab() {
         await chrome.storage.local.set({ selectedAccountId: match.id });
       }
     }
+  } else {
+    detectedContext = null;
+    log(`Tab detection note: ${res.error}`);
   }
   updateLockStatus();
 }
@@ -164,6 +202,14 @@ async function verifyConnection() {
 
 function renderSkuList(query = "") {
   const box = $("skuList");
+  const emptyHint = $("emptySyncHint");
+  if (cachedMetrics.length === 0) {
+    emptyHint.classList.remove("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  emptyHint.classList.add("hidden");
+
   const q = query.toLowerCase().trim();
   const filtered = cachedMetrics.filter(
     (m) =>
@@ -173,7 +219,7 @@ function renderSkuList(query = "") {
       (m.productName || "").toLowerCase().includes(q)
   );
   if (filtered.length === 0) {
-    box.innerHTML = `<div class="muted">No matching SKUs found.</div>`;
+    box.innerHTML = `<div class="muted">No matching SKUs found for "${query}".</div>`;
     return;
   }
   box.innerHTML = filtered
@@ -253,11 +299,21 @@ async function fetchAndIngestOneLink(tabId, link, accountId) {
 
 // Event Listeners
 document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-    btn.classList.add("active");
-    $(`tab-${btn.dataset.tab}`).classList.add("active");
+  btn.addEventListener("click", () => switchTabUi(btn.dataset.tab));
+});
+
+$("goToSyncTabBtn").addEventListener("click", () => switchTabUi("sync"));
+
+document.querySelectorAll(".btn-quick").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const url = btn.dataset.nav;
+    const tab = await getActiveTab();
+    if (isAmazonSellerTab(tab)) {
+      await chrome.tabs.update(tab.id, { url });
+      log(`Navigating Seller Central tab to ${btn.textContent}...`);
+    } else {
+      await chrome.tabs.create({ url });
+    }
   });
 });
 
@@ -273,7 +329,7 @@ $("accountSelect").addEventListener("change", async (e) => {
   await chrome.storage.local.set({ selectedAccountId: e.target.value });
   updateLockStatus();
   const tab = await getActiveTab();
-  if (tab?.id) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
+  if (isAmazonSellerTab(tab)) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
 });
 
 $("bindSellerBtn").addEventListener("click", async () => {
@@ -294,7 +350,9 @@ $("syncInventoryBtn").addEventListener("click", async () => {
   if (!lock.canSync) return log(lock.reason);
 
   const tab = await getActiveTab();
-  if (!tab?.id) return log("No active browser tab.");
+  if (!isAmazonSellerTab(tab)) {
+    return log("Open sellercentral.amazon.in first (click 'Manage Inventory' button above).");
+  }
 
   $("syncInventoryBtn").disabled = true;
   setProgress(15);
@@ -307,7 +365,7 @@ $("syncInventoryBtn").addEventListener("click", async () => {
     }
     if (!scraped.items?.length) {
       setProgress(0);
-      return log("No inventory rows found. Open Seller Central → Manage Inventory first.");
+      return log("No inventory rows found on this page. Click 'Manage Inventory' above first, wait for products to appear, then click Sync.");
     }
 
     setProgress(55);
@@ -324,6 +382,7 @@ $("syncInventoryBtn").addEventListener("click", async () => {
     setProgress(100);
     const sec = ((res.elapsedMs || 0) / 1000).toFixed(1);
     log(`Done in ${sec}s! ${res.total} SKUs verified: +${res.seededCosts} new Cost Sheet SKUs, ${res.updatedLedger} ledger upd, ${res.insertedLedger} ins.`);
+    await loadMetrics();
     sendTab(tab.id, { type: "REFRESH_OVERLAY" });
   } finally {
     $("syncInventoryBtn").disabled = false;
@@ -332,7 +391,9 @@ $("syncInventoryBtn").addEventListener("click", async () => {
 
 $("scanLinksBtn").addEventListener("click", async () => {
   const tab = await getActiveTab();
-  if (!tab?.id) return log("No active browser tab.");
+  if (!isAmazonSellerTab(tab)) {
+    return log("Open sellercentral.amazon.in → Payments / Reports first.");
+  }
   const res = await sendTab(tab.id, { type: "SCAN_REPORT_LINKS" });
   const box = $("reportLinksBox");
   const fetchAllBtn = $("fetchAllLinksBtn");
@@ -341,7 +402,7 @@ $("scanLinksBtn").addEventListener("click", async () => {
   if (!res.ok || !scannedLinks.length) {
     box.classList.add("hidden");
     fetchAllBtn.classList.add("hidden");
-    return log("No Flat-File report download links detected on this page. Open Payments → All Statements or Reports.");
+    return log("No Flat-File report download links detected on this page. Click 'All Statements (V2)' or 'All Orders Reports' above.");
   }
 
   fetchAllBtn.classList.remove("hidden");
@@ -368,6 +429,7 @@ $("scanLinksBtn").addEventListener("click", async () => {
       setProgress(ok ? 100 : 0);
       btn.textContent = ok ? "Done" : "Retry";
       if (!ok) btn.disabled = false;
+      await loadMetrics();
       sendTab(tab.id, { type: "REFRESH_OVERLAY" });
     });
     row.appendChild(span);
@@ -394,6 +456,7 @@ $("fetchAllLinksBtn").addEventListener("click", async () => {
       setProgress(((i + 1) / scannedLinks.length) * 100);
     }
     log(`Batch complete: ${success}/${scannedLinks.length} report(s) synced cleanly.`);
+    await loadMetrics();
     sendTab(tab.id, { type: "REFRESH_OVERLAY" });
   } finally {
     $("fetchAllLinksBtn").disabled = false;
@@ -423,19 +486,34 @@ $("fileInput").addEventListener("change", async (e) => {
     else log(`Synced ${file.name} (${res.uploadType}, ${res.rowCount} rows) in ${sec}s → +${res.inserted} ins, ${res.updated} upd, ${res.skipped} skip.`);
     setProgress(((i + 1) / files.length) * 100);
   }
+  await loadMetrics();
   const tab = await getActiveTab();
-  if (tab?.id) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
+  if (isAmazonSellerTab(tab)) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
   e.target.value = "";
 });
 
 $("overlayToggle").addEventListener("change", async (e) => {
   await chrome.storage.local.set({ overlayEnabled: e.target.checked });
   const tab = await getActiveTab();
-  if (tab?.id) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
+  if (isAmazonSellerTab(tab)) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
 });
 
 $("refreshMetricsBtn").addEventListener("click", loadMetrics);
 $("skuSearch").addEventListener("input", (e) => renderSkuList(e.target.value));
+
+// Auto-update when user switches tabs or finishes navigating Seller Central
+if (chrome.tabs?.onActivated) {
+  chrome.tabs.onActivated.addListener(() => {
+    detectActiveTab();
+  });
+}
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+    if (changeInfo.status === "complete" && tab?.active) {
+      detectActiveTab();
+    }
+  });
+}
 
 (async () => {
   const cfg = await chrome.storage.local.get({
