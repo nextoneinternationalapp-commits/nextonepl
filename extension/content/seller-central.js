@@ -1,7 +1,8 @@
 // Content Script running on sellercentral.amazon.in & advertising.amazon.in
-// 1) Reliably detects logged-in Seller ID / Merchant Token & Store Name (even on /home)
-// 2) Extracts Manage Inventory SKUs across ALL pages + Report Flat File V2 links
-// 3) Injects live Nexton P&L Profit & Break-Even badges + price guardrails
+// 1) Reliably detects logged-in Seller ID / Merchant Token & Store Name
+// 2) Extracts Manage Inventory SKUs + ASINs across ALL pages + Real Flat File V2 links
+// 3) Forwards client-side Blob CSV exports to background.js
+// 4) Injects live Nexton P&L Profit & Break-Even badges + price guardrails
 
 (function () {
   if (window.__nextonAmzContentLoaded) return;
@@ -27,7 +28,6 @@
     /seller=(A[A-Z0-9]{10,18})/i,
   ];
 
-  // Known Amazon India marketplace ID (exclude so we never confuse marketplaceId with sellerId)
   const MARKETPLACE_IDS = new Set(["A21TJRUUN4KGV", "ATVPDKIKX0DER", "A1F83G8C2ARO7P", "A1PA6795UKMFR9"]);
 
   function extractValidMerchantId(text) {
@@ -50,8 +50,6 @@
       '#partner-switcher-button',
       '[class*="partner-switcher" i]',
       '[class*="merchant-picker" i]',
-      'header button[aria-haspopup="listbox"]',
-      'nav button[aria-haspopup="menu"]',
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
@@ -62,7 +60,6 @@
         }
       }
     }
-    // Look in top header for "<store> | India" or nearby text
     const header = document.querySelector("header, #sc-nav-container, .sc-nav");
     if (header) {
       const links = header.querySelectorAll("button, a, span");
@@ -85,7 +82,6 @@
       }
     } catch {}
 
-    // 1. URL query params
     if (!sellerId) {
       const urlParams = new URLSearchParams(location.search);
       for (const key of ["merchantId", "sellerId", "mons_sel_dir_mcid", "partnerId", "merchantToken"]) {
@@ -97,7 +93,6 @@
       }
     }
 
-    // 2. Meta tags & DOM attributes
     if (!sellerId) {
       const metaEls = document.querySelectorAll('meta[name*="merchant" i], meta[name*="seller" i], [data-merchant-id], [data-seller-id]');
       for (const el of metaEls) {
@@ -110,10 +105,8 @@
       }
     }
 
-    // 3. Performance resource URLs (API calls made by Seller Central /home)
     if (!sellerId && typeof performance !== "undefined" && performance.getEntriesByType) {
-      const entries = performance.getEntriesByType("resource");
-      for (const e of entries) {
+      for (const e of performance.getEntriesByType("resource")) {
         const id = extractValidMerchantId(e.name);
         if (id) {
           sellerId = id;
@@ -122,29 +115,10 @@
       }
     }
 
-    // 4. Full HTML & script tags
     if (!sellerId) {
       sellerId = extractValidMerchantId(document.documentElement.innerHTML);
     }
 
-    // 5. localStorage / sessionStorage / cookies
-    if (!sellerId) {
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i) || "";
-          const v = localStorage.getItem(k) || "";
-          if (/merchant|seller|partner|directed/i.test(k)) {
-            const m = v.match(/\b(A[A-Z0-9]{10,18})\b/);
-            if (m && !MARKETPLACE_IDS.has(m[1])) {
-              sellerId = m[1];
-              break;
-            }
-          }
-        }
-      } catch {}
-    }
-
-    // 6. Fallback: Fetch Amazon's Merchant Token page inside the active authenticated session
     if (!sellerId && allowRemoteLookup && HOST.includes("sellercentral.amazon")) {
       const lookupPaths = [
         "/sw/AccountInfo/MerchantToken/step/MerchantToken",
@@ -155,7 +129,6 @@
           const res = await fetch(p, { credentials: "include" });
           if (!res.ok) continue;
           const html = await res.text();
-          // Merchant token page renders e.g. >A1WTPNHENI9Y9G< or in JSON
           let found = extractValidMerchantId(html);
           if (!found) {
             const tokenMatches = html.match(/\b(A[A-Z0-9]{12,15})\b/g) || [];
@@ -187,6 +160,24 @@
     return { host: HOST, url: location.href, sellerId, storeName, pageType };
   }
 
+  function extractAsinFromNode(node, text) {
+    const attrAsin = node.getAttribute("data-asin");
+    if (attrAsin && /^B0[A-Z0-9]{8}$/i.test(attrAsin)) return attrAsin.toUpperCase();
+
+    const dpLink = node.querySelector('a[href*="/dp/"], a[href*="asin="]');
+    if (dpLink) {
+      const href = dpLink.getAttribute("href") || "";
+      const m = href.match(/\/dp\/(B0[A-Z0-9]{8})/i) || href.match(/asin=(B0[A-Z0-9]{8})/i);
+      if (m) return m[1].toUpperCase();
+    }
+
+    const textMatch = text.match(/\b(B0[A-Z0-9]{8})\b/i);
+    if (textMatch) return textMatch[1].toUpperCase();
+
+    const htmlMatch = (node.innerHTML || "").match(/\b(B0[A-Z0-9]{8})\b/i);
+    return htmlMatch ? htmlMatch[1].toUpperCase() : null;
+  }
+
   function scrapeCurrentInventoryPage() {
     const items = [];
     const seen = new Set();
@@ -207,15 +198,11 @@
         if (!text || text.length < 6) continue;
 
         let sku = node.getAttribute("data-sku") || "";
-        let asin = node.getAttribute("data-asin") || "";
+        const asin = extractAsinFromNode(node, text);
 
         if (!sku) {
           const skuEl = node.querySelector('[data-column="sku"], .mt-sku, a[href*="sku="], [class*="sku" i], [data-testid*="sku" i]');
           if (skuEl) sku = (skuEl.textContent || "").replace(/^SKU[:\s]*/i, "").trim();
-        }
-        if (!asin) {
-          const asinMatch = text.match(/\b(B0[A-Z0-9]{8})\b/);
-          if (asinMatch) asin = asinMatch[1];
         }
         if (!sku && asin) {
           const skuMatch = text.match(/(?:SKU|Seller SKU)[:\s]+([A-Za-z0-9._\-\/]+)/i);
@@ -244,7 +231,7 @@
         const priceMatch = text.match(/₹\s*([\d,]+(?:\.\d{1,2})?)/);
         if (priceMatch) price = parseFloat(priceMatch[1].replace(/,/g, "")) || 0;
 
-        items.push({ sku, asin: asin || null, fnsku: null, productName, fulfilmentType, availableQty, price });
+        items.push({ sku, asin, fnsku: null, productName, fulfilmentType, availableQty, price });
       }
       if (items.length > 0) break;
     }
@@ -300,39 +287,50 @@
     return { items: Array.from(allMap.values()), pagesVisited };
   }
 
+  // Only detect REAL report download links/buttons inside tables/main content (never header/nav menu links!)
   function scanReportLinks() {
     const links = [];
     const seen = new Set();
-    const anchors = document.querySelectorAll("a[href], button[data-url], [data-download-url]");
+    const root = document.querySelector("main, #sc-content-container, #content, .a-container") || document.body;
+    const candidates = root.querySelectorAll("a[href], button[data-url], [data-download-url]");
 
-    for (const el of anchors) {
+    for (const el of candidates) {
+      // Skip navigation bars/menus
+      if (el.closest("nav, header, #sc-nav-container, .sc-nav, [role='navigation'], [role='menu']")) continue;
+
       const href = el.getAttribute("href") || el.getAttribute("data-url") || el.getAttribute("data-download-url") || "";
       const label = (el.textContent || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
       if (!href || href.startsWith("#") || href.startsWith("javascript:")) continue;
 
       const fullUrl = new URL(href, location.origin).href;
-      const lower = (fullUrl + " " + label).toLowerCase();
-      if (lower.includes("xml") && !lower.includes("flat")) continue;
+      const lowerUrl = fullUrl.toLowerCase();
+      const lowerLabel = label.toLowerCase();
 
-      const looksLikeReport =
-        lower.includes("flat file v2") ||
-        lower.includes("flatfile") ||
-        lower.includes("download") ||
-        lower.includes("settlement") ||
-        lower.includes("report") ||
-        lower.endsWith(".txt") ||
-        lower.endsWith(".tsv") ||
-        lower.endsWith(".csv");
+      // Skip XML & Seller Central HTML navigation pages
+      if (lowerUrl.includes("xml") && !lowerUrl.includes("flat")) continue;
+      if (
+        !lowerUrl.includes("download") &&
+        !lowerUrl.includes("flatfile") &&
+        !lowerUrl.includes("s3.amazonaws.com") &&
+        !lowerUrl.endsWith(".txt") &&
+        !lowerUrl.endsWith(".tsv") &&
+        !lowerUrl.endsWith(".csv") &&
+        !lowerLabel.includes("flat file") &&
+        !lowerLabel.includes("download")
+      ) {
+        continue;
+      }
 
-      if (!looksLikeReport || seen.has(fullUrl)) continue;
+      if (seen.has(fullUrl)) continue;
       seen.add(fullUrl);
-      const priority = lower.includes("v2") || lower.includes("flat") ? 1 : 2;
+      const priority = lowerLabel.includes("v2") || lowerLabel.includes("flat file") ? 1 : 2;
       links.push({
         url: fullUrl,
-        label: label || fullUrl.split("/").pop() || "Report",
+        label: label || fullUrl.split("/").pop() || "Report Download",
         priority,
       });
     }
+
     links.sort((a, b) => a.priority - b.priority);
     return links.slice(0, 40);
   }
@@ -340,7 +338,11 @@
   async function fetchReportTextFromPage(url) {
     const res = await fetch(url, { credentials: "include" });
     if (!res.ok) throw new Error(`Amazon returned HTTP ${res.status}`);
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
     const text = await res.text();
+    if (ct.includes("text/html") || text.slice(0, 1500).toLowerCase().includes("<html")) {
+      throw new Error("URL returned an HTML page instead of a CSV/TSV report file.");
+    }
     const disp = res.headers.get("content-disposition") || "";
     const fnMatch = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
     const fileName = fnMatch ? decodeURIComponent(fnMatch[1]) : url.split("?")[0].split("/").pop() || "amazon_report.tsv";
@@ -390,8 +392,8 @@
       const text = row.textContent || "";
       let metric = sku ? metricsBySku.get(sku.toLowerCase()) : null;
       if (!metric) {
-        const asinMatch = text.match(/\b(B0[A-Z0-9]{8})\b/);
-        if (asinMatch) metric = metricsByAsin.get(asinMatch[1].toLowerCase());
+        const asin = extractAsinFromNode(row, text);
+        if (asin) metric = metricsByAsin.get(asin.toLowerCase());
       }
       if (!metric) continue;
 
@@ -460,6 +462,20 @@
       }
     );
   }
+
+  // Forward Blob CSV exports captured by download-hook.js
+  window.addEventListener("message", async (event) => {
+    if (event.source !== window || event.data?.source !== "NEXTON_AMZ_BLOB") return;
+    const cfg = await chrome.storage.local.get({ autoInterceptDownloads: true });
+    if (cfg.autoInterceptDownloads === false) return;
+    const ctx = await detectSellerContext(false);
+    chrome.runtime.sendMessage({
+      type: "AUTO_CAPTURE_TEXT",
+      fileName: event.data.fileName || "amazon_export.csv",
+      text: event.data.text || "",
+      sellerId: ctx.sellerId || null,
+    });
+  });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     (async () => {

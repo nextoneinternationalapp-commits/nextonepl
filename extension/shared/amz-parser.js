@@ -176,8 +176,15 @@
   }
 
   function parseAmazonReportText(text, fileName, forcedType) {
-    const trimmed = String(text || "").trimStart();
-    if (trimmed.startsWith("<?xml") || trimmed.startsWith("<html") || trimmed.startsWith("<!DOCTYPE")) {
+    const headChunk = String(text || "").slice(0, 2000).trimStart().toLowerCase();
+    if (
+      headChunk.startsWith("<?xml") ||
+      headChunk.startsWith("<!doctype") ||
+      headChunk.startsWith("<html") ||
+      headChunk.includes("<html") ||
+      headChunk.includes("<head>") ||
+      headChunk.includes("<script")
+    ) {
       return { isUnsupportedFormat: true, uploadType: "xml_or_html", payloadKey: "", rowCount: 0, items: [] };
     }
 

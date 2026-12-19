@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Calculator,
   CalendarRange,
+  Megaphone,
   Store,
   Calendar,
   Menu,
@@ -33,6 +34,7 @@ import {
 const AMZ_NAV_ITEMS = [
   { href: "/amazon/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/amazon/cohorts", label: "Monthly Cohorts", icon: CalendarRange },
+  { href: "/amazon/ads", label: "Ads & ROAS", icon: Megaphone },
   { href: "/amazon/extension", label: "Chrome Extension", icon: Puzzle },
   { href: "/amazon/uploads", label: "Uploads", icon: UploadCloud },
   { href: "/amazon/pnl", label: "P&L Analytics", icon: TrendingUp },

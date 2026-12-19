@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Nexton P&L — Amazon India Sync & Profit Overlay",
-  "version": "1.0.0",
-  "description": "Seller-activated Chrome Extension to sync Amazon India Seller Central & Ads data to Nexton P&L (Vercel + Turso) and display live Profit & Break-Even badges inside Seller Central.",
+  "version": "1.1.0",
+  "description": "Seller-activated Chrome Extension to sync Amazon India Seller Central & Ads reports automatically to Nexton P&L (Vercel + Turso) and display live Profit, Ads & Break-Even insights.",
   "permissions": [
     "storage",
     "sidePanel",
     "activeTab",
     "scripting",
-    "tabs"
+    "tabs",
+    "downloads"
   ],
   "host_permissions": [
     "https://sellercentral.amazon.in/*",
@@ -26,6 +27,17 @@
     "default_title": "Open Nexton Amazon P&L Side Panel"
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://sellercentral.amazon.in/*",
+        "https://advertising.amazon.in/*"
+      ],
+      "js": [
+        "content/download-hook.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "https://sellercentral.amazon.in/*",

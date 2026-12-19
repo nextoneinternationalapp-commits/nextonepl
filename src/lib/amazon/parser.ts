@@ -188,6 +188,15 @@ export function detectAmzUploadType(headers: string[], fileName: string): AmzUpl
 }
 
 export function parseAmzWorkbook(buffer: ArrayBuffer, fileName: string, forcedType?: AmzUploadType) {
+  const headText = new TextDecoder().decode(buffer.slice(0, 2000)).trimStart().toLowerCase();
+  if (
+    headText.startsWith("<?xml") ||
+    headText.startsWith("<!doctype") ||
+    headText.includes("<html") ||
+    headText.includes("<head>")
+  ) {
+    throw new Error(`"${fileName}" is an HTML/XML page, not a valid Amazon CSV/TSV/Excel report.`);
+  }
   const wb = XLSX.read(buffer, {
     type: "array",
     FS: fileName.endsWith(".txt") || fileName.endsWith(".tsv") ? "\t" : undefined,

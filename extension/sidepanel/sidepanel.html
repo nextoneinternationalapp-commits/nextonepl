@@ -11,82 +11,61 @@
     <div class="brand">
       <div class="logo-dot">N</div>
       <div>
-        <div class="brand-title">Nexton P&amp;L</div>
-        <div class="brand-sub">Amazon India Fast Extension Bridge</div>
+        <div class="brand-title">Nexton P&amp;L · Amazon</div>
+        <div id="headerStoreSub" class="brand-sub">Not connected</div>
       </div>
     </div>
-    <button id="openPortalBtn" class="btn-ghost" title="Open Amazon Dashboard">Portal ↗</button>
+    <div class="top-right">
+      <span id="connPill" class="pill pill-muted">Offline</span>
+      <button id="openPortalBtn" class="btn-ghost" title="Open Amazon Dashboard">Portal ↗</button>
+    </div>
   </header>
 
+  <nav class="tabs-bar">
+    <button class="tab active" data-tab="sync">Sync</button>
+    <button class="tab" data-tab="profit">Profit</button>
+    <button class="tab" data-tab="ads">Ads</button>
+    <button class="tab" data-tab="connect">Connect</button>
+  </nav>
+
   <main class="container">
-    <section class="card">
-      <div class="card-head">
-        <h2>Portal Connection</h2>
-        <span id="connPill" class="pill pill-muted">Not Connected</span>
-      </div>
-      <div class="field">
-        <label>Vercel Portal URL</label>
-        <input id="portalUrl" type="url" placeholder="https://your-portal.vercel.app" />
-      </div>
-      <div class="field">
-        <label>Workspace Key or Store Token</label>
-        <input id="extToken" type="password" placeholder="nxamz_ws_... or nxamz_..." />
-      </div>
-      <div class="row-actions">
-        <button id="connectBtn" class="btn-primary">Verify &amp; Connect</button>
-        <button id="refreshCtxBtn" class="btn-secondary">Detect Tab</button>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>Account Routing &amp; Safety Lock</h2>
-        <span id="lockPill" class="pill pill-muted">Waiting</span>
-      </div>
-      <div class="kv">
-        <span>Active Seller Central ID:</span>
-        <strong id="detectedSeller" class="mono">Checking tab...</strong>
-      </div>
-      <div class="kv">
-        <span>Detected Store / Page:</span>
-        <span id="detectedMeta" class="muted">-</span>
-      </div>
-      <div class="field">
-        <label>Target Amazon Store in Portal</label>
-        <select id="accountSelect"></select>
-      </div>
-      <div id="lockWarning" class="alert hidden"></div>
-      <button id="bindSellerBtn" class="btn-secondary full hidden">
-        Bind Detected Seller ID to This Store
-      </button>
-    </section>
-
-    <div class="tabs">
-      <button class="tab active" data-tab="sync">Sync to Portal</button>
-      <button class="tab" data-tab="profit">Live Profit &amp; Overlay</button>
-    </div>
-
+    <!-- TAB 1: SYNC -->
     <section id="tab-sync" class="tab-panel active">
+      <div id="syncLockBanner" class="alert hidden"></div>
+
       <div class="card">
-        <h2>Quick Open Seller Central Pages</h2>
-        <p class="muted">Jump straight to the page you want to sync (stays in your active Seller Central tab):</p>
+        <div class="card-head">
+          <h2>Auto-Capture Amazon Downloads</h2>
+          <label class="switch">
+            <input id="autoInterceptToggle" type="checkbox" checked />
+            <span>Auto</span>
+          </label>
+        </div>
+        <p class="muted">
+          Click <b>Download</b> on any Amazon report (Settlement V2, Orders, Returns, Business Reports, Ads) — Nexton intercepts the file and uploads it to Vercel automatically.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>Jump to Amazon Report Pages</h2>
         <div class="quick-grid">
           <button class="btn-quick" data-nav="https://sellercentral.amazon.in/myinventory/inventory">Manage Inventory</button>
           <button class="btn-quick" data-nav="https://sellercentral.amazon.in/payments/past-settlements">All Statements (V2)</button>
           <button class="btn-quick" data-nav="https://sellercentral.amazon.in/order-reports-and-feeds/reports">All Orders Reports</button>
+          <button class="btn-quick" data-nav="https://sellercentral.amazon.in/returns/report">Returns Reports</button>
           <button class="btn-quick" data-nav="https://sellercentral.amazon.in/business-reports">Business Reports</button>
+          <button class="btn-quick" data-nav="https://advertising.amazon.in/cm/campaigns">Amazon Ads Console</button>
         </div>
       </div>
 
       <div class="card">
-        <h2>A. Fast Sync Directly from Seller Central</h2>
-        <p class="muted">Seller-activated: reads all pages, chunks in parallel (500 rows/req), and verifies 0 missing rows.</p>
+        <h2>Page Extractor &amp; Report Scanner</h2>
         <div class="stack">
           <button id="syncInventoryBtn" class="btn-primary full">
             1. Sync ALL Manage Inventory Pages
           </button>
           <button id="scanLinksBtn" class="btn-secondary full">
-            2. Scan Page for Flat-File Report Links
+            2. Scan Page for Flat-File Downloads
           </button>
           <button id="fetchAllLinksBtn" class="btn-primary full hidden">
             Fetch &amp; Sync ALL Detected Reports
@@ -96,10 +75,9 @@
       </div>
 
       <div class="card">
-        <h2>B. Quick Drop Downloaded Report (.tsv / .csv / .txt)</h2>
-        <p class="muted">Supports Settlement V2, Date Range Transaction CSV, All Orders, Returns, Ads &amp; Business Reports.</p>
+        <h2>Manual File Drop (.tsv / .csv / .txt)</h2>
         <label class="dropzone">
-          <span>Click to Select Amazon Report File(s)</span>
+          <span>Click to Select Downloaded Amazon Report(s)</span>
           <input id="fileInput" type="file" multiple accept=".csv,.tsv,.txt" hidden />
         </label>
       </div>
@@ -114,32 +92,127 @@
       </div>
     </section>
 
+    <!-- TAB 2: SKU-WISE PROFIT ANALYSIS -->
     <section id="tab-profit" class="tab-panel">
       <div class="card">
         <div class="card-head">
-          <h2>Seller Central Profit Overlay</h2>
-          <label class="switch">
-            <input id="overlayToggle" type="checkbox" checked />
-            <span>Active</span>
-          </label>
+          <h2>SKU-Wise Profit &amp; Loss</h2>
+          <div class="row-actions">
+            <label class="switch" title="Show profit badges on Seller Central">
+              <input id="overlayToggle" type="checkbox" checked />
+              <span>Overlay</span>
+            </label>
+            <button id="refreshMetricsBtn" class="btn-secondary btn-sm">Refresh</button>
+          </div>
         </div>
-        <p class="muted">
-          Shows Net Profit/unit, Margin % &amp; Break-Even ₹ right next to each SKU in Manage Inventory, with red alerts below break-even.
-        </p>
-        <button id="refreshMetricsBtn" class="btn-secondary full">Refresh Portal Profit Data</button>
+        <div id="profitCounts" class="counts-grid">
+          <div class="count-box good"><b id="cntProfit">0</b><span>Profitable</span></div>
+          <div class="count-box bad"><b id="cntLoss">0</b><span>Loss-Making</span></div>
+          <div class="count-box warn"><b id="cntNoCost">0</b><span>Missing Cost</span></div>
+        </div>
+        <div id="summaryMini" class="summary-mini hidden"></div>
       </div>
 
       <div class="card">
-        <h2>SKU / ASIN Profit Lookup</h2>
+        <div class="filter-bar">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="profit">Profit</button>
+          <button class="chip" data-filter="loss">Loss</button>
+          <button class="chip" data-filter="missing_cost">No Cost</button>
+        </div>
         <input id="skuSearch" type="search" placeholder="Search SKU, ASIN, or product..." />
-        <div id="summaryMini" class="summary-mini hidden"></div>
         <div id="emptySyncHint" class="alert-amber hidden">
-          No Amazon data synced for this store yet. Go to <b>Sync to Portal</b> to sync Inventory or upload Settlement V2 / Orders first.
-          <button id="goToSyncTabBtn" class="btn-primary full" style="margin-top:6px">Open Sync to Portal Tab →</button>
+          No Amazon sales/settlement data synced yet. Fill costs in Portal Cost Sheet and sync Settlement V2 + Orders on the <b>Sync</b> tab.
+          <button id="goToSyncTabBtn" class="btn-primary full" style="margin-top:6px">Go to Sync Tab →</button>
         </div>
         <div id="skuList" class="sku-list">
-          <div class="muted">Connect portal &amp; click Refresh to inspect SKU profits.</div>
+          <div class="muted">Connect in the Connect tab and click Refresh.</div>
         </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: AMAZON ADS -->
+    <section id="tab-ads" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>Amazon Ads Performance</h2>
+          <button id="refreshAdsBtn" class="btn-secondary btn-sm">Refresh</button>
+        </div>
+        <div class="ads-kpi-grid">
+          <div class="ads-kpi"><span>Ad Spend</span><b id="adsSpendVal" class="neg">₹0</b></div>
+          <div class="ads-kpi"><span>Ad Sales</span><b id="adsSalesVal">₹0</b></div>
+          <div class="ads-kpi"><span>ACOS %</span><b id="adsAcosVal">0%</b></div>
+          <div class="ads-kpi"><span>ROAS</span><b id="adsRoasVal" class="pos">0.00x</b></div>
+        </div>
+        <div class="row-actions">
+          <button class="btn-quick full" data-nav="https://advertising.amazon.in/cm/campaigns">Open Ads Console ↗</button>
+          <button id="openPortalAdsBtn" class="btn-quick full">Portal Ads Page ↗</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="filter-bar">
+          <button class="ads-mode chip active" data-mode="sku">By SKU</button>
+          <button class="ads-mode chip" data-mode="campaign">By Campaign</button>
+        </div>
+        <input id="adsSearch" type="search" placeholder="Search SKU or campaign..." />
+        <div id="adsList" class="sku-list">
+          <div class="muted">No Ads data synced yet. Export Sponsored Products Advertised Product CSV in Ads Console (Auto-Capture picks it up automatically).</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CONNECTION & ACCOUNT SAFETY -->
+    <section id="tab-connect" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>Portal Connection &amp; Keys</h2>
+          <span id="connectTabPill" class="pill pill-muted">Not Connected</span>
+        </div>
+        <div class="field">
+          <label>Vercel Portal URL</label>
+          <input id="portalUrl" type="url" placeholder="https://nextonepl.vercel.app" />
+        </div>
+        <div class="field">
+          <label>Workspace Key or Store Token</label>
+          <input id="extToken" type="password" placeholder="nxamz_ws_... or nxamz_..." />
+        </div>
+        <div class="row-actions">
+          <button id="connectBtn" class="btn-primary full">Verify &amp; Connect</button>
+          <button id="refreshCtxBtn" class="btn-secondary">Detect Tab</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Account Routing &amp; Safety Lock</h2>
+          <span id="lockPill" class="pill pill-muted">Waiting</span>
+        </div>
+        <div class="kv">
+          <span>Detected Seller ID:</span>
+          <strong id="detectedSeller" class="mono">Not detected yet</strong>
+        </div>
+        <div class="kv">
+          <span>Detected Store / Page:</span>
+          <span id="detectedMeta" class="muted">-</span>
+        </div>
+        <div class="field">
+          <label>Target Amazon Store in Portal</label>
+          <select id="accountSelect"></select>
+        </div>
+        <div id="lockWarning" class="alert hidden"></div>
+        <button id="bindSellerBtn" class="btn-secondary full hidden">
+          Bind Detected Seller ID to This Store
+        </button>
+      </div>
+
+      <div class="card">
+        <h2>How Account Safety Works</h2>
+        <p class="muted">
+          1. Keep your Portal URL &amp; Workspace Key saved here.<br/>
+          2. Open Seller Central once to detect your Store / Seller ID.<br/>
+          3. Bind it to your Amazon store so data never mixes across accounts.
+        </p>
       </div>
     </section>
   </main>

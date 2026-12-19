@@ -3,6 +3,9 @@ const $ = (id) => document.getElementById(id);
 let accounts = [];
 let detectedContext = null;
 let cachedMetrics = [];
+let cachedAds = { skuAds: [], campaignAds: [], summary: {} };
+let profitFilter = "all";
+let adsMode = "sku";
 let scannedLinks = [];
 
 function log(msg) {
@@ -85,21 +88,29 @@ function updateLockStatus() {
   const acc = accounts.find((a) => a.id === selectedId);
   const detId = detectedContext?.sellerId || null;
 
-  $("detectedSeller").textContent = detId ? detId : "Not detected on tab";
+  $("detectedSeller").textContent = detId ? detId : "Not detected on current tab";
   $("detectedMeta").textContent = detectedContext
-    ? `${detectedContext.storeName || "Store"} • ${detectedContext.pageType || "page"}`
-    : "Open sellercentral.amazon.in tab";
+    ? `${detectedContext.storeName || "Seller Central"} • ${detectedContext.pageType || "page"}`
+    : "Open sellercentral.amazon.in tab once";
+
+  if (acc) {
+    $("headerStoreSub").textContent = `${acc.name}${acc.sellerId ? ` (${acc.sellerId})` : ""}`;
+  } else {
+    $("headerStoreSub").textContent = "Go to Connect tab";
+  }
 
   const lockPill = $("lockPill");
   const warnBox = $("lockWarning");
+  const syncLockBanner = $("syncLockBanner");
   const bindBtn = $("bindSellerBtn");
   warnBox.classList.add("hidden");
+  syncLockBanner.classList.add("hidden");
   bindBtn.classList.add("hidden");
 
   if (!acc) {
     lockPill.className = "pill pill-muted";
     lockPill.textContent = "No Store";
-    return { canSync: false, reason: "Select or create an Amazon store in the portal first." };
+    return { canSync: false, reason: "Configure Portal URL & Key in the Connect tab first." };
   }
 
   if (detId && acc.sellerId) {
@@ -110,9 +121,12 @@ function updateLockStatus() {
     }
     lockPill.className = "pill pill-bad";
     lockPill.textContent = "Mismatch Blocked";
+    const msg = `BLOCKED: Seller Central is ${detId}, but store "${acc.name}" is bound to ${acc.sellerId}. Switch store in Connect tab.`;
     warnBox.classList.remove("hidden");
-    warnBox.textContent = `BLOCKED: Seller Central is logged into ${detId}, but selected store "${acc.name}" is bound to ${acc.sellerId}. Switch Amazon store or Seller Central account.`;
-    return { canSync: false, reason: warnBox.textContent };
+    warnBox.textContent = msg;
+    syncLockBanner.classList.remove("hidden");
+    syncLockBanner.textContent = msg;
+    return { canSync: false, reason: msg };
   }
 
   if (detId && !acc.sellerId) {
@@ -123,7 +137,7 @@ function updateLockStatus() {
   }
 
   if (!detId && acc.sellerId) {
-    lockPill.className = "pill pill-warn";
+    lockPill.className = "pill pill-good";
     lockPill.textContent = `Bound: ${acc.sellerId}`;
     return { canSync: true };
   }
@@ -136,13 +150,16 @@ function updateLockStatus() {
 async function detectActiveTab() {
   const tab = await getActiveTab();
   if (!isAmazonSellerTab(tab)) {
-    detectedContext = null;
+    // Keep last detected Seller Central context so switching to Portal tab doesn't erase it
+    const saved = await chrome.storage.local.get({ lastSellerContext: null });
+    detectedContext = saved.lastSellerContext || null;
     updateLockStatus();
     return;
   }
   const res = await sendTab(tab.id, { type: "DETECT_CONTEXT" });
-  if (res.ok) {
+  if (res.ok && res.context) {
     detectedContext = res.context;
+    await chrome.storage.local.set({ lastSellerContext: res.context });
     if (detectedContext?.sellerId && accounts.length > 0) {
       const match = accounts.find(
         (a) => a.sellerId && a.sellerId.toUpperCase() === detectedContext.sellerId.toUpperCase()
@@ -152,9 +169,6 @@ async function detectActiveTab() {
         await chrome.storage.local.set({ selectedAccountId: match.id });
       }
     }
-  } else {
-    detectedContext = null;
-    log(`Tab detection note: ${res.error}`);
   }
   updateLockStatus();
 }
@@ -165,13 +179,18 @@ async function verifyConnection() {
   await chrome.storage.local.set({ portalUrl, extToken });
 
   const pill = $("connPill");
+  const tabPill = $("connectTabPill");
   pill.className = "pill pill-warn";
-  pill.textContent = "Checking...";
+  pill.textContent = "...";
+  tabPill.className = "pill pill-warn";
+  tabPill.textContent = "Checking...";
 
   const res = await sendBg({ type: "VERIFY_CONNECTION" });
   if (!res.ok) {
     pill.className = "pill pill-bad";
-    pill.textContent = "Error";
+    pill.textContent = "Offline";
+    tabPill.className = "pill pill-bad";
+    tabPill.textContent = "Error";
     log(`Connection failed: ${res.error}`);
     return false;
   }
@@ -194,15 +213,21 @@ async function verifyConnection() {
   }
 
   pill.className = "pill pill-good";
-  pill.textContent = `Connected (${accounts.length})`;
-  log(`Connected to ${portalUrl}. Found ${accounts.length} Amazon store(s).`);
+  pill.textContent = "Connected";
+  tabPill.className = "pill pill-good";
+  tabPill.textContent = `Connected (${accounts.length})`;
+  log(`Connected to ${portalUrl} (${accounts.length} store).`);
   await detectActiveTab();
   return true;
 }
 
-function renderSkuList(query = "") {
+const fmt = (n) => `${n < 0 ? "-" : ""}₹${Math.abs(Math.round(n || 0)).toLocaleString("en-IN")}`;
+
+function renderSkuList() {
   const box = $("skuList");
   const emptyHint = $("emptySyncHint");
+  const query = ($("skuSearch").value || "").toLowerCase().trim();
+
   if (cachedMetrics.length === 0) {
     emptyHint.classList.remove("hidden");
     box.innerHTML = "";
@@ -210,35 +235,87 @@ function renderSkuList(query = "") {
   }
   emptyHint.classList.add("hidden");
 
-  const q = query.toLowerCase().trim();
-  const filtered = cachedMetrics.filter(
-    (m) =>
-      !q ||
-      (m.sku || "").toLowerCase().includes(q) ||
-      (m.asin || "").toLowerCase().includes(q) ||
-      (m.productName || "").toLowerCase().includes(q)
-  );
+  const filtered = cachedMetrics.filter((m) => {
+    if (profitFilter !== "all" && m.status !== profitFilter) return false;
+    if (!query) return true;
+    return (
+      (m.sku || "").toLowerCase().includes(query) ||
+      (m.asin || "").toLowerCase().includes(query) ||
+      (m.productName || "").toLowerCase().includes(query)
+    );
+  });
+
   if (filtered.length === 0) {
-    box.innerHTML = `<div class="muted">No matching SKUs found for "${query}".</div>`;
+    box.innerHTML = `<div class="muted">No SKUs match this filter.</div>`;
     return;
   }
+
+  const base = $("portalUrl").value.trim().replace(/\/+$/, "");
+
   box.innerHTML = filtered
-    .slice(0, 60)
+    .slice(0, 80)
     .map((m) => {
-      const pnlStr =
-        m.netPnlPerUnit !== null
-          ? `<span class="${m.netPnlPerUnit >= 0 ? "pos" : "neg"}">${m.netPnlPerUnit >= 0 ? "+" : "-"}₹${Math.abs(Math.round(m.netPnlPerUnit))}/u (${m.marginPct}%)</span>`
+      const pnlBadge =
+        m.netPnl !== null
+          ? `<span class="${m.netPnl >= 0 ? "pos" : "neg"}">${m.netPnl >= 0 ? "+" : ""}${fmt(m.netPnl)} (${m.marginPct}%)</span>`
           : `<span class="pill pill-warn">Missing Cost</span>`;
       const beStr = m.breakEvenPrice !== null ? `BE ₹${m.breakEvenPrice}` : "BE -";
+      const costAction = !m.hasCost && base
+        ? `<a href="${base}/amazon/cost-sheet" target="_blank" style="color:#b45309;font-weight:700">Add Cost ↗</a>`
+        : `<span>COGS ${m.cogs !== null ? fmt(m.cogs) : "-"}</span>`;
+
       return `
         <div class="sku-row">
           <div class="sku-row-top">
             <span>${m.sku}</span>
-            ${pnlStr}
+            ${pnlBadge}
           </div>
           <div class="sku-row-sub">
-            <span>${m.asin || "-"} • ${m.fulfilmentType}</span>
-            <span>${beStr} • Ret ${m.returnRatePct}%</span>
+            <span>${m.asin || "-"} • ${m.fulfilmentType} • Sold ${m.unitsSold} / Ret ${m.unitsReturned}</span>
+            <span>${beStr}</span>
+          </div>
+          <div class="sku-metrics-line">
+            <span>Sales ${fmt(m.netSales)}</span>
+            <span>Fees ${fmt(m.feesTotal)}</span>
+            <span>Ads ${fmt(m.adsCost)}</span>
+            ${costAction}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderAdsList() {
+  const box = $("adsList");
+  const query = ($("adsSearch").value || "").toLowerCase().trim();
+  const list = adsMode === "sku" ? cachedAds.skuAds || [] : cachedAds.campaignAds || [];
+  const filtered = list.filter((x) => {
+    const label = adsMode === "sku" ? x.sku : x.campaignName;
+    return !query || (label || "").toLowerCase().includes(query);
+  });
+
+  if (filtered.length === 0) {
+    box.innerHTML = `<div class="muted">No Ads data synced yet. Open Amazon Ads Console → Reports → Export Sponsored Products Advertised Product CSV (Auto-Capture picks it up!).</div>`;
+    return;
+  }
+
+  box.innerHTML = filtered
+    .slice(0, 80)
+    .map((x) => {
+      const title = adsMode === "sku" ? x.sku : x.campaignName;
+      const acosStr = x.acos !== null ? `${x.acos}% ACOS` : "No sales";
+      return `
+        <div class="sku-row">
+          <div class="sku-row-top">
+            <span>${title}</span>
+            <span class="neg">Spend ${fmt(x.adSpend)}</span>
+          </div>
+          <div class="sku-metrics-line">
+            <span>Sales ${fmt(x.adSales)}</span>
+            <span>${acosStr}</span>
+            <span class="pos">${x.roas.toFixed(2)}x ROAS</span>
+            <span>${x.orders} ord / ${x.clicks} clk</span>
           </div>
         </div>
       `;
@@ -256,26 +333,49 @@ async function loadMetrics() {
     forceRefresh: true,
   });
   if (!res.ok) {
-    log(`Could not load metrics: ${res.error}`);
+    log(`Metrics note: ${res.error}`);
     return;
   }
   cachedMetrics = res.data.metrics || [];
+  const counts = res.data.counts || {};
+  $("cntProfit").textContent = counts.profitableCount ?? 0;
+  $("cntLoss").textContent = counts.lossCount ?? 0;
+  $("cntNoCost").textContent = counts.missingCostCount ?? 0;
+
   const s = res.data.summary || {};
   const mini = $("summaryMini");
   mini.classList.remove("hidden");
   mini.innerHTML = `
-    <div>Net Sales: <b>₹${Math.round(s.netSales || 0).toLocaleString("en-IN")}</b></div>
-    <div>Net P&amp;L: <b class="${(s.netPnl || 0) >= 0 ? "pos" : "neg"}">₹${Math.round(s.netPnl || 0).toLocaleString("en-IN")}</b></div>
+    <div>Net Sales: <b>${fmt(s.netSales)}</b></div>
+    <div>Net P&amp;L: <b class="${(s.netPnl || 0) >= 0 ? "pos" : "neg"}">${fmt(s.netPnl)}</b></div>
+    <div>Settlement: <b>${fmt(s.settlement)}</b></div>
     <div>Unmapped: <b>${s.unmappedCount || 0}</b></div>
-    <div>Stuck Orders: <b>${s.stuckCount || 0}</b></div>
   `;
-  renderSkuList($("skuSearch").value);
+  renderSkuList();
+}
+
+async function loadAdsMetrics() {
+  const accountId = $("accountSelect").value;
+  if (!accountId) return;
+  const res = await sendBg({
+    type: "GET_ADS_METRICS",
+    accountId,
+    forceRefresh: true,
+  });
+  if (!res.ok) return;
+  cachedAds = res.data || { skuAds: [], campaignAds: [], summary: {} };
+  const s = cachedAds.summary || {};
+  $("adsSpendVal").textContent = fmt(s.totalSpend || 0);
+  $("adsSalesVal").textContent = fmt(s.totalSales || 0);
+  $("adsAcosVal").textContent = `${Number(s.acos || 0).toFixed(1)}%`;
+  $("adsRoasVal").textContent = `${Number(s.roas || 0).toFixed(2)}x`;
+  renderAdsList();
 }
 
 async function fetchAndIngestOneLink(tabId, link, accountId) {
   const fetched = await sendTab(tabId, { type: "FETCH_PAGE_URL", url: link.url });
   if (!fetched.ok) {
-    log(`Fetch failed (${link.label}): ${fetched.error}`);
+    log(`Skipped (${link.label}): ${fetched.error}`);
     return false;
   }
   const ing = await sendBg({
@@ -285,32 +385,46 @@ async function fetchAndIngestOneLink(tabId, link, accountId) {
     text: fetched.text,
   });
   if (!ing.ok) {
-    log(`Ingest error (${fetched.fileName}): ${ing.error}`);
+    log(`Error (${fetched.fileName}): ${ing.error}`);
     return false;
   }
   const sec = ((ing.elapsedMs || 0) / 1000).toFixed(1);
-  if (ing.duplicate) {
-    log(`Skipped duplicate: ${fetched.fileName}`);
-  } else {
-    log(`Synced ${fetched.fileName} (${ing.uploadType}, ${ing.rowCount} rows) in ${sec}s → +${ing.inserted} ins / ${ing.updated} upd`);
-  }
+  if (ing.duplicate) log(`Skipped duplicate: ${fetched.fileName}`);
+  else log(`Synced ${fetched.fileName} (${ing.uploadType}, ${ing.rowCount} rows) in ${sec}s → +${ing.inserted} ins / ${ing.updated} upd`);
   return true;
 }
 
-// Event Listeners
+// Navigation & UI events
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTabUi(btn.dataset.tab));
 });
-
 $("goToSyncTabBtn").addEventListener("click", () => switchTabUi("sync"));
 
-document.querySelectorAll(".btn-quick").forEach((btn) => {
+document.querySelectorAll(".filter-bar .chip[data-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".filter-bar .chip[data-filter]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    profitFilter = btn.dataset.filter;
+    renderSkuList();
+  });
+});
+
+document.querySelectorAll(".ads-mode[data-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".ads-mode[data-mode]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    adsMode = btn.dataset.mode;
+    renderAdsList();
+  });
+});
+
+document.querySelectorAll(".btn-quick[data-nav]").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const url = btn.dataset.nav;
     const tab = await getActiveTab();
     if (isAmazonSellerTab(tab)) {
       await chrome.tabs.update(tab.id, { url });
-      log(`Navigating Seller Central tab to ${btn.textContent}...`);
+      log(`Opening ${btn.textContent} in active Amazon tab...`);
     } else {
       await chrome.tabs.create({ url });
     }
@@ -321,13 +435,23 @@ $("openPortalBtn").addEventListener("click", () => {
   const base = $("portalUrl").value.trim().replace(/\/+$/, "");
   if (base) chrome.tabs.create({ url: `${base}/amazon/dashboard` });
 });
+$("openPortalAdsBtn").addEventListener("click", () => {
+  const base = $("portalUrl").value.trim().replace(/\/+$/, "");
+  if (base) chrome.tabs.create({ url: `${base}/amazon/ads` });
+});
 
-$("connectBtn").addEventListener("click", verifyConnection);
+$("connectBtn").addEventListener("click", async () => {
+  const ok = await verifyConnection();
+  if (ok) {
+    await Promise.all([loadMetrics(), loadAdsMetrics()]);
+  }
+});
 $("refreshCtxBtn").addEventListener("click", detectActiveTab);
 
 $("accountSelect").addEventListener("change", async (e) => {
   await chrome.storage.local.set({ selectedAccountId: e.target.value });
   updateLockStatus();
+  await Promise.all([loadMetrics(), loadAdsMetrics()]);
   const tab = await getActiveTab();
   if (isAmazonSellerTab(tab)) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
 });
@@ -337,10 +461,7 @@ $("bindSellerBtn").addEventListener("click", async () => {
   const sellerId = detectedContext?.sellerId;
   if (!accountId || !sellerId) return;
   const res = await sendBg({ type: "BIND_SELLER_ID", accountId, sellerId });
-  if (!res.ok) {
-    log(`Bind failed: ${res.error}`);
-    return;
-  }
+  if (!res.ok) return log(`Bind failed: ${res.error}`);
   log(`Bound Seller ID ${sellerId} to store!`);
   await verifyConnection();
 });
@@ -351,12 +472,12 @@ $("syncInventoryBtn").addEventListener("click", async () => {
 
   const tab = await getActiveTab();
   if (!isAmazonSellerTab(tab)) {
-    return log("Open sellercentral.amazon.in first (click 'Manage Inventory' button above).");
+    return log("Open sellercentral.amazon.in → Manage Inventory first.");
   }
 
   $("syncInventoryBtn").disabled = true;
   setProgress(15);
-  log("Scanning all Manage Inventory pages...");
+  log("Scanning all Manage Inventory pages (with ASINs)...");
   try {
     const scraped = await sendTab(tab.id, { type: "SCRAPE_INVENTORY_ALL_PAGES" });
     if (!scraped.ok) {
@@ -365,11 +486,12 @@ $("syncInventoryBtn").addEventListener("click", async () => {
     }
     if (!scraped.items?.length) {
       setProgress(0);
-      return log("No inventory rows found on this page. Click 'Manage Inventory' above first, wait for products to appear, then click Sync.");
+      return log("No inventory rows found. Click 'Manage Inventory' above first.");
     }
 
     setProgress(55);
-    log(`Captured ${scraped.items.length} unique SKUs across ${scraped.pagesVisited} page(s). Syncing...`);
+    const asinCount = scraped.items.filter((i) => i.asin).length;
+    log(`Captured ${scraped.items.length} SKUs (${asinCount} with ASIN) across ${scraped.pagesVisited} page(s)...`);
     const res = await sendBg({
       type: "SYNC_CATALOG",
       accountId: $("accountSelect").value,
@@ -381,7 +503,7 @@ $("syncInventoryBtn").addEventListener("click", async () => {
     }
     setProgress(100);
     const sec = ((res.elapsedMs || 0) / 1000).toFixed(1);
-    log(`Done in ${sec}s! ${res.total} SKUs verified: +${res.seededCosts} new Cost Sheet SKUs, ${res.updatedLedger} ledger upd, ${res.insertedLedger} ins.`);
+    log(`Done in ${sec}s! ${res.total} SKUs verified (+${res.seededCosts} new Cost Sheet SKUs).`);
     await loadMetrics();
     sendTab(tab.id, { type: "REFRESH_OVERLAY" });
   } finally {
@@ -392,7 +514,7 @@ $("syncInventoryBtn").addEventListener("click", async () => {
 $("scanLinksBtn").addEventListener("click", async () => {
   const tab = await getActiveTab();
   if (!isAmazonSellerTab(tab)) {
-    return log("Open sellercentral.amazon.in → Payments / Reports first.");
+    return log("Open sellercentral.amazon.in → All Statements (V2) or Reports first.");
   }
   const res = await sendTab(tab.id, { type: "SCAN_REPORT_LINKS" });
   const box = $("reportLinksBox");
@@ -402,7 +524,7 @@ $("scanLinksBtn").addEventListener("click", async () => {
   if (!res.ok || !scannedLinks.length) {
     box.classList.add("hidden");
     fetchAllBtn.classList.add("hidden");
-    return log("No Flat-File report download links detected on this page. Click 'All Statements (V2)' or 'All Orders Reports' above.");
+    return log("No Flat-File download links found on this page. Tip: with Auto-Capture ON, just click Amazon's Download button directly!");
   }
 
   fetchAllBtn.classList.remove("hidden");
@@ -429,14 +551,14 @@ $("scanLinksBtn").addEventListener("click", async () => {
       setProgress(ok ? 100 : 0);
       btn.textContent = ok ? "Done" : "Retry";
       if (!ok) btn.disabled = false;
-      await loadMetrics();
+      await Promise.all([loadMetrics(), loadAdsMetrics()]);
       sendTab(tab.id, { type: "REFRESH_OVERLAY" });
     });
     row.appendChild(span);
     row.appendChild(btn);
     box.appendChild(row);
   }
-  log(`Detected ${scannedLinks.length} Flat-File report link(s) on page.`);
+  log(`Detected ${scannedLinks.length} real Flat-File link(s) on page.`);
 });
 
 $("fetchAllLinksBtn").addEventListener("click", async () => {
@@ -456,7 +578,7 @@ $("fetchAllLinksBtn").addEventListener("click", async () => {
       setProgress(((i + 1) / scannedLinks.length) * 100);
     }
     log(`Batch complete: ${success}/${scannedLinks.length} report(s) synced cleanly.`);
-    await loadMetrics();
+    await Promise.all([loadMetrics(), loadAdsMetrics()]);
     sendTab(tab.id, { type: "REFRESH_OVERLAY" });
   } finally {
     $("fetchAllLinksBtn").disabled = false;
@@ -486,10 +608,15 @@ $("fileInput").addEventListener("change", async (e) => {
     else log(`Synced ${file.name} (${res.uploadType}, ${res.rowCount} rows) in ${sec}s → +${res.inserted} ins, ${res.updated} upd, ${res.skipped} skip.`);
     setProgress(((i + 1) / files.length) * 100);
   }
-  await loadMetrics();
+  await Promise.all([loadMetrics(), loadAdsMetrics()]);
   const tab = await getActiveTab();
   if (isAmazonSellerTab(tab)) sendTab(tab.id, { type: "REFRESH_OVERLAY" });
   e.target.value = "";
+});
+
+$("autoInterceptToggle").addEventListener("change", async (e) => {
+  await chrome.storage.local.set({ autoInterceptDownloads: e.target.checked });
+  log(e.target.checked ? "Auto-Capture ON: Amazon report downloads will auto-sync." : "Auto-Capture paused.");
 });
 
 $("overlayToggle").addEventListener("change", async (e) => {
@@ -499,19 +626,32 @@ $("overlayToggle").addEventListener("change", async (e) => {
 });
 
 $("refreshMetricsBtn").addEventListener("click", loadMetrics);
-$("skuSearch").addEventListener("input", (e) => renderSkuList(e.target.value));
+$("refreshAdsBtn").addEventListener("click", loadAdsMetrics);
+$("skuSearch").addEventListener("input", renderSkuList);
+$("adsSearch").addEventListener("input", renderAdsList);
 
-// Auto-update when user switches tabs or finishes navigating Seller Central
+// Listen for background auto-captured downloads
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === "AUTO_SYNC_EVENT" && msg.payload) {
+    const p = msg.payload;
+    setProgress(p.ok ? 100 : 0);
+    if (!p.ok) log(`Auto-capture skipped (${p.fileName}): ${p.error}`);
+    else if (p.duplicate) log(`Auto-capture skipped duplicate: ${p.fileName}`);
+    else {
+      const sec = ((p.elapsedMs || 0) / 1000).toFixed(1);
+      log(`AUTO-SYNCED ${p.fileName} (${p.uploadType}, ${p.rowCount} rows) in ${sec}s → +${p.inserted} ins!`);
+      loadMetrics();
+      loadAdsMetrics();
+    }
+  }
+});
+
 if (chrome.tabs?.onActivated) {
-  chrome.tabs.onActivated.addListener(() => {
-    detectActiveTab();
-  });
+  chrome.tabs.onActivated.addListener(() => detectActiveTab());
 }
 if (chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-    if (changeInfo.status === "complete" && tab?.active) {
-      detectActiveTab();
-    }
+    if (changeInfo.status === "complete" && tab?.active) detectActiveTab();
   });
 }
 
@@ -520,14 +660,18 @@ if (chrome.tabs?.onUpdated) {
     portalUrl: "http://localhost:3000",
     extToken: "",
     overlayEnabled: true,
+    autoInterceptDownloads: true,
   });
   $("portalUrl").value = cfg.portalUrl;
   $("extToken").value = cfg.extToken;
   $("overlayToggle").checked = cfg.overlayEnabled !== false;
+  $("autoInterceptToggle").checked = cfg.autoInterceptDownloads !== false;
+
   if (cfg.extToken) {
     await verifyConnection();
-    await loadMetrics();
+    await Promise.all([loadMetrics(), loadAdsMetrics()]);
   } else {
+    switchTabUi("connect");
     await detectActiveTab();
   }
 })();

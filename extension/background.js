@@ -3,6 +3,8 @@ importScripts("shared/amz-parser.js");
 const CHUNK_SIZE = 500;
 const PARALLEL_CONCURRENCY = 3;
 let metricsCache = { accountId: null, fetchedAt: 0, data: null };
+let adsCache = { accountId: null, fetchedAt: 0, data: null };
+const processedDownloadIds = new Set();
 
 if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -14,7 +16,8 @@ async function getConfig() {
     extToken: "",
     selectedAccountId: "",
     overlayEnabled: true,
-    detectedSellerId: null,
+    autoInterceptDownloads: true,
+    lastSellerContext: null,
   });
 }
 
@@ -68,18 +71,13 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
   if (parsed?.isUnsupportedFormat) {
     return {
       ok: false,
-      error: `${fileName} is XML/HTML, not Flat File V2 / CSV / TSV. Download "Flat File V2" instead.`,
+      error: `${fileName} is HTML/XML, not an Amazon CSV/TSV report.`,
     };
   }
   if (!parsed || parsed.rowCount === 0) {
     return {
-      ok: true,
-      rowCount: 0,
-      inserted: 0,
-      updated: 0,
-      skipped: 0,
-      uploadType: parsed?.uploadType || "unknown",
-      elapsedMs: Date.now() - t0,
+      ok: false,
+      error: `${fileName} had 0 recognized rows (check report format).`,
     };
   }
 
@@ -113,7 +111,6 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
     });
   };
 
-  // Chunk 0 first (checks fileHash duplicate & cleans up replaceSettlementIds)
   const firstRes = await sendChunk(0);
   if (firstRes.duplicate) {
     return {
@@ -131,7 +128,6 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
   totalUpdated += firstRes.updated || 0;
   totalSkipped += firstRes.skipped || 0;
 
-  // Middle chunks (1 .. totalChunks - 2) in parallel batches for speed
   if (totalChunks > 2) {
     for (let idx = 1; idx < totalChunks - 1; idx += PARALLEL_CONCURRENCY) {
       const batchIndices = [];
@@ -147,7 +143,6 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
     }
   }
 
-  // Final chunk last (logs batch + updates lastSyncedAt)
   if (totalChunks > 1) {
     const lastRes = await sendChunk(totalChunks - 1);
     totalInserted += lastRes.inserted || 0;
@@ -156,6 +151,7 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
   }
 
   metricsCache = { accountId: null, fetchedAt: 0, data: null };
+  adsCache = { accountId: null, fetchedAt: 0, data: null };
   return {
     ok: true,
     duplicate: false,
@@ -167,6 +163,81 @@ async function ingestParsedReport({ accountId, fileName, text, forcedType }) {
     chunks: totalChunks,
     elapsedMs: Date.now() - t0,
   };
+}
+
+async function resolveSafeAccountForAutoCapture(sellerId) {
+  const cfg = await getConfig();
+  if (!cfg.extToken || !cfg.portalUrl || !cfg.selectedAccountId) {
+    return { ok: false, error: "Extension not connected to portal" };
+  }
+  const verify = await apiFetch("/api/amazon/extension/verify");
+  const accs = verify.accounts || [];
+  let target = accs.find((a) => a.id === cfg.selectedAccountId);
+  if (sellerId) {
+    const matched = accs.find((a) => a.sellerId && a.sellerId.toUpperCase() === sellerId.toUpperCase());
+    if (matched) target = matched;
+    else if (target?.sellerId && target.sellerId.toUpperCase() !== sellerId.toUpperCase()) {
+      return { ok: false, error: `Seller ID mismatch (${sellerId} vs ${target.sellerId})` };
+    }
+  }
+  if (!target) return { ok: false, error: "No Amazon store selected" };
+  return { ok: true, accountId: target.id, accountName: target.name };
+}
+
+function notifyAutoSync(payload) {
+  chrome.storage.local.set({ lastAutoSync: { ...payload, at: Date.now() } }).catch(() => {});
+  chrome.runtime.sendMessage({ type: "AUTO_SYNC_EVENT", payload }).catch(() => {});
+}
+
+// Intercept completed Amazon report downloads (.txt / .tsv / .csv) and auto-push to Vercel
+if (chrome.downloads && chrome.downloads.onChanged) {
+  chrome.downloads.onChanged.addListener(async (delta) => {
+    if (!delta.state || delta.state.current !== "complete") return;
+    if (processedDownloadIds.has(delta.id)) return;
+    processedDownloadIds.add(delta.id);
+
+    try {
+      const cfg = await getConfig();
+      if (cfg.autoInterceptDownloads === false) return;
+
+      const [item] = await chrome.downloads.search({ id: delta.id });
+      if (!item) return;
+
+      const url = item.finalUrl || item.url || "";
+      const fn = (item.filename || "").split(/[\\/]/).pop() || "amazon_report.csv";
+      const lowerFn = fn.toLowerCase();
+      const lowerUrl = url.toLowerCase();
+
+      const isAmazonOrigin =
+        lowerUrl.includes("amazon.in") ||
+        lowerUrl.includes("amazon.com") ||
+        lowerUrl.includes("amazonaws.com") ||
+        (item.referrer || "").includes("amazon.in");
+      const isReportExt =
+        lowerFn.endsWith(".csv") || lowerFn.endsWith(".tsv") || lowerFn.endsWith(".txt");
+
+      if (!isAmazonOrigin || !isReportExt) return;
+      if (!url.startsWith("https://")) return; // blob: URLs are captured by download-hook.js
+
+      const resolved = await resolveSafeAccountForAutoCapture(cfg.lastSellerContext?.sellerId || null);
+      if (!resolved.ok) {
+        notifyAutoSync({ ok: false, fileName: fn, error: resolved.error });
+        return;
+      }
+
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) return;
+      const text = await res.text();
+      const ing = await ingestParsedReport({ accountId: resolved.accountId, fileName: fn, text });
+      notifyAutoSync({ ...ing, fileName: fn, accountName: resolved.accountName });
+    } catch (err) {
+      notifyAutoSync({
+        ok: false,
+        fileName: "Download",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -233,6 +304,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "AUTO_CAPTURE_TEXT") {
+        const resolved = await resolveSafeAccountForAutoCapture(msg.sellerId || null);
+        if (!resolved.ok) {
+          notifyAutoSync({ ok: false, fileName: msg.fileName, error: resolved.error });
+          sendResponse(resolved);
+          return;
+        }
+        const ing = await ingestParsedReport({
+          accountId: resolved.accountId,
+          fileName: msg.fileName,
+          text: msg.text,
+        });
+        notifyAutoSync({ ...ing, fileName: msg.fileName, accountName: resolved.accountName });
+        sendResponse(ing);
+        return;
+      }
+
       if (msg.type === "GET_SKU_METRICS") {
         const cfg = await getConfig();
         const accountId = msg.accountId || cfg.selectedAccountId;
@@ -275,8 +363,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "GET_ADS_METRICS") {
+        const cfg = await getConfig();
+        const accountId = msg.accountId || cfg.selectedAccountId;
+        if (!accountId || !cfg.extToken || !cfg.portalUrl) {
+          sendResponse({ ok: false, error: "Not configured" });
+          return;
+        }
+        const now = Date.now();
+        if (
+          !msg.forceRefresh &&
+          adsCache.accountId === accountId &&
+          adsCache.data &&
+          now - adsCache.fetchedAt < 60000
+        ) {
+          sendResponse({ ok: true, data: adsCache.data });
+          return;
+        }
+        const data = await apiFetch(
+          `/api/amazon/extension/ads-metrics?accountId=${encodeURIComponent(accountId)}&month=${encodeURIComponent(msg.month || "all")}`
+        );
+        adsCache = { accountId, fetchedAt: now, data };
+        sendResponse({ ok: true, data });
+        return;
+      }
+
       if (msg.type === "CLEAR_CACHE") {
         metricsCache = { accountId: null, fetchedAt: 0, data: null };
+        adsCache = { accountId: null, fetchedAt: 0, data: null };
         sendResponse({ ok: true });
         return;
       }
