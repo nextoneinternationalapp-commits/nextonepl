@@ -1,0 +1,515 @@
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  account: null,
+  mode: "live", // "live" | "portal"
+  metrics: null,
+  costMap: { costs: {}, aliases: {}, hideCostSheet: false },
+  liveSkuRows: [],
+  skuFilter: "all",
+  skuSort: "loss",
+  skuSearch: "",
+  adView: "sku",
+  queue: {},
+  localReports: [],
+  identityBlocked: false,
+};
+
+const normSku = (v) => String(v || "").replace(/^"+|"+$/g, "").replace(/^SKU:\s*/i, "").trim().toLowerCase();
+const fmt = (n) => {
+  const v = Number(n) || 0;
+  return `${v < 0 ? "-" : ""}₹${Math.round(Math.abs(v)).toLocaleString("en-IN")}`;
+};
+
+function send(msg) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(msg, (res) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      if (!res?.ok) return reject(new Error(res?.error || "Request failed"));
+      resolve(res);
+    });
+  });
+}
+
+function showView(name) {
+  $("connect-view").classList.toggle("hidden", name !== "connect");
+  $("main-view").classList.toggle("hidden", name !== "main");
+}
+
+function renderIdentityBanner(res) {
+  const el = $("identity-banner");
+  if (!res) { el.classList.add("hidden"); return; }
+  el.className = `identity-banner ${res.status || "unbound"}`;
+  const fresh = res.dataFreshness?.latestPortalOrderDate
+    ? ` • Portal latest: ${res.dataFreshness.latestPortalOrderDate}`
+    : "";
+  el.textContent = `${res.message || ""}${fresh}`;
+  el.classList.remove("hidden");
+  state.identityBlocked = res.status === "mismatch";
+}
+
+async function runIdentityCheck() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) return;
+    chrome.tabs.sendMessage(tab.id, { type: "GET_SELLER_IDENTITY" }, async (domRes) => {
+      if (chrome.runtime.lastError || !domRes?.ok) return;
+      try {
+        const apiRes = await send({ type: "VERIFY_IDENTITY", identity: domRes.identity });
+        renderIdentityBanner(apiRes.data);
+      } catch (_) {}
+    });
+  } catch (_) {}
+}
+
+function populateMonths(months, selected) {
+  const sel = $("month-select");
+  const cur = selected || sel.value || "all";
+  const opts = [{ v: "all", l: "All Loaded Periods" }].concat(
+    (months || []).map((m) => ({ v: m, l: m }))
+  );
+  sel.innerHTML = opts
+    .map((o) => `<option value="${o.v}" ${o.v === cur ? "selected" : ""}>${o.l}</option>`)
+    .join("");
+}
+
+function lookupCost(sku) {
+  const k = normSku(sku);
+  const canonical = state.costMap.aliases?.[k] || k;
+  return state.costMap.costs?.[canonical] || null;
+}
+
+function computeLiveSkuRows() {
+  return (state.liveSkuRows || []).map((r) => {
+    const c = lookupCost(r.sku);
+    const preCogs = Number(r.netEarnings || r.bankSettlement || 0);
+    const hasCost = Boolean(c && c.hasCost);
+    const cogs = hasCost ? c.landedUnit * Math.max(0, Number(r.netUnits || r.grossUnits || 0)) : null;
+    const netProfit = hasCost && cogs !== null ? preCogs - cogs : null;
+    const marginPct = hasCost && r.netSales > 0 && netProfit !== null ? (netProfit / r.netSales) * 100 : 0;
+    return {
+      sku: r.sku,
+      fsn: null,
+      productName: c?.name || "Live Seller Hub SKU",
+      hasCost,
+      netSales: Number(r.netSales || 0),
+      bankSettlement: Number(r.bankSettlement || 0),
+      adsCost: Number(r.adsCost || 0),
+      returnRatePct: 0,
+      preCogsEarning: preCogs,
+      netProfit,
+      marginPct,
+      definiteLoss: !hasCost && preCogs < 0,
+    };
+  });
+}
+
+function renderKpis() {
+  if (state.mode === "live" && state.liveSkuRows.length > 0) {
+    const rows = computeLiveSkuRows();
+    const sales = rows.reduce((a, r) => a + r.netSales, 0);
+    const bank = rows.reduce((a, r) => a + r.bankSettlement, 0);
+    const ads = rows.reduce((a, r) => a + r.adsCost, 0);
+    const costed = rows.filter((r) => r.hasCost);
+    const p = costed.length > 0
+      ? costed.reduce((a, r) => a + (r.netProfit || 0), 0)
+      : rows.reduce((a, r) => a + r.preCogsEarning, 0);
+    $("kpi-sales").textContent = fmt(sales);
+    $("kpi-bank").textContent = fmt(bank);
+    $("kpi-ads").textContent = fmt(ads);
+    $("kpi-profit-label").textContent = costed.length > 0 ? "Live Net Profit" : "Live Pre-COGS";
+    $("kpi-profit").textContent = fmt(p);
+    return;
+  }
+  const wf = state.metrics?.waterfall || {};
+  $("kpi-sales").textContent = fmt(wf.netSales);
+  $("kpi-bank").textContent = fmt(wf.actualBankCash ?? wf.ordersSettlement);
+  $("kpi-ads").textContent = fmt(wf.adsCost);
+  const hasCost = (wf.costedSkuCount || 0) > 0;
+  const p = hasCost ? wf.verifiedNetProfit : wf.actualEarnings;
+  $("kpi-profit-label").textContent = hasCost ? "Verified Net Profit" : "Actual Earnings (Pre-COGS)";
+  $("kpi-profit").textContent = fmt(p);
+}
+
+function renderSkus() {
+  if (state.identityBlocked) {
+    $("sku-list").innerHTML = `<div class="error-box">Blocked by Account Safety Lock. Switch to the bound Flipkart store tab or update binding on /seller-hub-sync.</div>`;
+    return;
+  }
+
+  const useLive = state.mode === "live" && state.liveSkuRows.length > 0;
+  const rows = useLive ? computeLiveSkuRows() : [...(state.metrics?.skuRows || [])];
+  const q = state.skuSearch.trim().toLowerCase();
+
+  let filtered = rows.filter((r) => {
+    if (q) {
+      const hay = `${r.sku} ${r.fsn || ""} ${r.productName || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    const val = r.hasCost && r.netProfit !== null ? r.netProfit : r.preCogsEarning;
+    if (state.skuFilter === "profit") return r.hasCost && val > 0;
+    if (state.skuFilter === "loss") return val < 0;
+    if (state.skuFilter === "missing") return !r.hasCost;
+    if (state.skuFilter === "return") return (r.returnRatePct || 0) > 30;
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const pa = a.hasCost && a.netProfit !== null ? a.netProfit : a.preCogsEarning;
+    const pb = b.hasCost && b.netProfit !== null ? b.netProfit : b.preCogsEarning;
+    if (state.skuSort === "loss") return pa - pb;
+    if (state.skuSort === "profit") return pb - pa;
+    if (state.skuSort === "ads") return (b.adsCost || 0) - (a.adsCost || 0);
+    if (state.skuSort === "return") return (b.returnRatePct || 0) - (a.returnRatePct || 0);
+    return (b.netSales || 0) - (a.netSales || 0);
+  });
+
+  const el = $("sku-list");
+  if (filtered.length === 0) {
+    el.innerHTML = `<div class="hint-card">No SKUs match this filter.</div>`;
+    return;
+  }
+
+  el.innerHTML = filtered.slice(0, 120).map((r) => {
+    const hasProfit = r.hasCost && r.netProfit !== null;
+    const pVal = hasProfit ? r.netProfit : r.preCogsEarning;
+    const cls = pVal >= 0 ? "profit" : "loss";
+    let pillCls = "warn";
+    let pillTxt = `Needs Cost (${fmt(pVal)})`;
+    if (hasProfit) {
+      pillCls = pVal >= 0 ? "pos" : "neg";
+      pillTxt = `${fmt(pVal)} (${Math.round(r.marginPct)}%)`;
+    } else if (pVal < 0) {
+      pillCls = "neg";
+      pillTxt = `Definite Loss ${fmt(pVal)}`;
+    }
+    return `
+      <div class="item-card ${cls}">
+        <div class="item-head">
+          <div style="min-width:0">
+            <div class="item-sku">${r.sku}</div>
+            <div class="item-sub">${r.fsn ? `FSN: ${r.fsn} • ` : ""}${r.productName || ""}</div>
+          </div>
+          <span class="pnl-pill ${pillCls}">${pillTxt}</span>
+        </div>
+        <div class="metrics-mini">
+          <div><span>Net Sales</span><b>${fmt(r.netSales)}</b></div>
+          <div><span>Settlement</span><b>${fmt(r.bankSettlement)}</b></div>
+          <div><span>Ads</span><b class="amber">${fmt(r.adsCost)}</b></div>
+          <div><span>Return %</span><b>${(r.returnRatePct || 0).toFixed(1)}%</b></div>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+function renderAds() {
+  const el = $("ads-list");
+  const rows = state.adView === "sku"
+    ? [...(state.metrics?.adSkuRows || [])].sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0))
+    : [...(state.metrics?.adCampaignRows || [])].sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0));
+
+  if (rows.length === 0) {
+    el.innerHTML = `<div class="hint-card">No ad data found for this period.</div>`;
+    return;
+  }
+
+  el.innerHTML = rows.slice(0, 90).map((r) => `
+    <div class="item-card ${r.verdict === "stop" ? "loss" : r.verdict === "scale" ? "profit" : ""}">
+      <div class="item-head">
+        <div style="min-width:0">
+          <div class="item-sku">${r.sku || r.campaignName}</div>
+          <div class="item-sub">${r.productName || `${r.reportType || "PLA"} • ${r.skuCount || 1} SKU(s)`}</div>
+        </div>
+        <span class="verdict ${r.verdict}">${r.verdictLabel || r.verdict}</span>
+      </div>
+      <div class="metrics-mini">
+        <div><span>Spend</span><b class="amber">${fmt(r.adSpend)}</b></div>
+        <div><span>Ad Rev</span><b>${fmt(r.adRevenue)}</b></div>
+        <div><span>ROAS</span><b>${((r.directRoas ?? r.roas) || 0).toFixed(2)}x</b></div>
+        <div><span>${state.adView === "sku" ? "TACoS" : "Clicks"}</span><b>${state.adView === "sku" ? `${(r.tacosPct || 0).toFixed(1)}%` : (r.clicks || 0)}</b></div>
+      </div>
+      <div class="reason-text">${r.reason || ""}</div>
+    </div>`).join("");
+}
+
+function renderReports() {
+  const list = state.localReports || [];
+  $("rep-count").textContent = String(list.length);
+  const el = $("reports-list");
+  if (list.length === 0) {
+    el.innerHTML = `<div class="reason-text">Download any Orders, Payments, or Ads CSV/XLSX report in Seller Hub to capture it here automatically.</div>`;
+    return;
+  }
+  el.innerHTML = list.map((r) => `
+    <div class="q-item">
+      <div style="min-width:0">
+        <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.fileName}</strong>
+        <span class="reason-text">${r.uploadType.toUpperCase()} • ${Math.round((r.sizeBytes || 0) / 1024)} KB</span>
+      </div>
+      ${r.status === "sent"
+        ? `<span class="st-badge approved">Sent</span>`
+        : `<button class="text-btn" data-sendrep="${r.id}">Send</button>`}
+    </div>`).join("");
+
+  el.querySelectorAll("[data-sendrep]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const res = await send({ type: "SEND_LOCAL_REPORT", id: btn.dataset.sendrep });
+        state.localReports = res.list || [];
+        renderReports();
+      } catch (err) {
+        btn.textContent = "Retry";
+      }
+    });
+  });
+}
+
+function renderQueue() {
+  const entries = Object.values(state.queue || {}).sort((a, b) =>
+    String(b.periodMonth).localeCompare(String(a.periodMonth))
+  );
+  $("queue-count").textContent = String(entries.length);
+  $("btn-submit-queue").disabled = entries.length === 0 || state.identityBlocked;
+  const el = $("queue-list");
+  if (entries.length === 0) {
+    el.innerHTML = `<div class="reason-text">No captured months queued yet.</div>`;
+    return;
+  }
+  el.innerHTML = entries.map((m) => `
+    <div class="q-item">
+      <div>
+        <strong>${m.periodMonth}</strong><br/>
+        <span class="reason-text">Net: ${fmt(m.netSales)} • Bank: ${fmt(m.bankSettlement)} • Earn: ${fmt(m.netEarnings)}</span>
+      </div>
+      <button class="text-btn" data-remove="${m.periodMonth}">✕</button>
+    </div>`).join("");
+  el.querySelectorAll("[data-remove]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const res = await send({ type: "REMOVE_QUEUED_MONTH", periodMonth: btn.dataset.remove });
+      state.queue = res.queue || {};
+      renderQueue();
+    });
+  });
+}
+
+async function loadSyncStatus() {
+  const el = $("status-list");
+  try {
+    const res = await send({ type: "FETCH_SYNC_STATUS" });
+    const list = res.data?.recent || [];
+    if (list.length === 0) {
+      el.innerHTML = `<div class="reason-text">No submissions yet.</div>`;
+      return;
+    }
+    el.innerHTML = list.slice(0, 12).map((r) => `
+      <div class="q-item">
+        <div>
+          <strong>${r.periodMonth}</strong> • ${fmt(r.bankSettlement)}
+          ${r.reviewNote ? `<div class="reason-text">Note: ${r.reviewNote}</div>` : ""}
+        </div>
+        <span class="st-badge ${r.status}">${r.status}</span>
+      </div>`).join("");
+  } catch (err) {
+    el.innerHTML = `<div class="error-box">${err.message}</div>`;
+  }
+}
+
+async function loadData(month = "all", force = false) {
+  $("cache-pill").textContent = "Loading…";
+  try {
+    const [mRes, cRes] = await Promise.all([
+      send({ type: "FETCH_NET_EARNINGS", month, force }),
+      send({ type: "FETCH_COST_MAP", force }),
+    ]);
+    state.metrics = mRes.data;
+    state.costMap = cRes.data || state.costMap;
+    $("cache-pill").textContent = mRes.fromCache ? "Cached (Fast)" : "Live";
+    populateMonths(mRes.data.availableMonths, month);
+    renderKpis();
+    renderSkus();
+    renderAds();
+  } catch (err) {
+    $("cache-pill").textContent = "Error";
+    $("sku-list").innerHTML = `<div class="error-box">${err.message}</div>`;
+  }
+}
+
+function showCaptureMsg(text, isErr = false) {
+  const box = $("capture-msg");
+  box.textContent = text;
+  box.className = isErr ? "error-box" : "info-box";
+}
+
+async function init() {
+  const { config } = await send({ type: "GET_CONFIG" });
+  $("portal-url").value = config.portalUrl || "http://localhost:3000";
+  $("toggle-auto-send").checked = Boolean(config.autoSendReports);
+  state.queue = config.capturedQueue || {};
+  state.localReports = config.pendingReportsLocal || [];
+  state.liveSkuRows = config.liveSkuRows || [];
+  renderQueue();
+  renderReports();
+  if (config.lastIdentityCheck) renderIdentityBanner(config.lastIdentityCheck);
+
+  if (config.syncKey && config.accountInfo?.account) {
+    state.account = config.accountInfo.account;
+    $("acct-badge").textContent = config.accountInfo.account.name;
+    $("key-badge").textContent = config.accountInfo.key?.scope === "read_only" ? "View Only" : "Sync Enabled";
+    showView("main");
+    await loadData("all", false);
+    runIdentityCheck();
+    loadSyncStatus();
+  } else {
+    showView("connect");
+  }
+
+  $("btn-connect").addEventListener("click", async () => {
+    const portalUrl = $("portal-url").value.trim();
+    const syncKey = $("sync-key").value.trim();
+    $("connect-error").classList.add("hidden");
+    $("btn-connect").disabled = true;
+    try {
+      const res = await send({ type: "SAVE_AND_VERIFY", portalUrl, syncKey });
+      state.account = res.data.account;
+      $("acct-badge").textContent = res.data.account.name;
+      $("key-badge").textContent = res.data.key?.scope === "read_only" ? "View Only" : "Sync Enabled";
+      showView("main");
+      await loadData("all", true);
+      runIdentityCheck();
+      loadSyncStatus();
+    } catch (err) {
+      $("connect-error").textContent = err.message;
+      $("connect-error").classList.remove("hidden");
+    } finally {
+      $("btn-connect").disabled = false;
+    }
+  });
+
+  $("btn-disconnect").addEventListener("click", async () => { await send({ type: "DISCONNECT" }); showView("connect"); });
+  $("btn-verify-store").addEventListener("click", runIdentityCheck);
+  $("btn-refresh").addEventListener("click", () => { loadData($("month-select").value, true); runIdentityCheck(); });
+  $("month-select").addEventListener("change", (e) => loadData(e.target.value, false));
+
+  $("mode-live").addEventListener("click", () => {
+    state.mode = "live";
+    $("mode-live").classList.add("active");
+    $("mode-portal").classList.remove("active");
+    $("live-sku-bar").classList.remove("hidden");
+    renderKpis();
+    renderSkus();
+  });
+  $("mode-portal").addEventListener("click", () => {
+    state.mode = "portal";
+    $("mode-portal").classList.add("active");
+    $("mode-live").classList.remove("active");
+    $("live-sku-bar").classList.add("hidden");
+    renderKpis();
+    renderSkus();
+  });
+
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+      t.classList.add("active");
+      const name = t.dataset.tab;
+      ["skus", "ads", "reports", "sync"].forEach((k) => $(`tab-${k}`).classList.toggle("hidden", name !== k));
+      if (name === "sync") loadSyncStatus();
+      if (name === "reports") renderReports();
+    });
+  });
+
+  $("toggle-auto-send").addEventListener("change", (e) => {
+    send({ type: "SET_AUTO_SEND", enabled: e.target.checked }).catch(() => {});
+  });
+
+  document.querySelectorAll(".launch-btn").forEach((b) => {
+    b.addEventListener("click", () => chrome.tabs.create({ url: b.dataset.url }));
+  });
+
+  $("btn-clear-reports").addEventListener("click", async () => {
+    await send({ type: "CLEAR_LOCAL_REPORTS" });
+    state.localReports = [];
+    renderReports();
+  });
+
+  $("btn-capture-skus").addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) return;
+    chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_SKU_TABLE_DOM" }, async (res) => {
+      if (chrome.runtime.lastError || !res?.ok) return;
+      state.liveSkuRows = res.skuRows || [];
+      await send({ type: "SAVE_LIVE_SKUS", skuRows: state.liveSkuRows });
+      renderKpis();
+      renderSkus();
+    });
+  });
+
+  $("sku-search").addEventListener("input", (e) => { state.skuSearch = e.target.value; renderSkus(); });
+  $("sku-sort").addEventListener("change", (e) => { state.skuSort = e.target.value; renderSkus(); });
+  document.querySelectorAll("#sku-chips .chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#sku-chips .chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.skuFilter = c.dataset.filter;
+      renderSkus();
+    });
+  });
+  document.querySelectorAll("[data-adview]").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("[data-adview]").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.adView = c.dataset.adview;
+      renderAds();
+    });
+  });
+
+  $("btn-capture-dom").addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) {
+      showCaptureMsg("Please open your Flipkart Seller Hub Earnings Summary tab first.", true);
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_EARNINGS_DOM" }, async (res) => {
+      if (chrome.runtime.lastError || !res) {
+        showCaptureMsg("Refresh the Seller Hub tab once after updating the extension, then retry.", true);
+        return;
+      }
+      if (!res.ok) {
+        showCaptureMsg(`Could not detect Earnings Summary table (matched ${res.matchedFields || 0} rows). Switch to Tabular View.`, true);
+        return;
+      }
+      const qRes = await send({ type: "QUEUE_CAPTURED_MONTH", monthData: res.data });
+      state.queue = qRes.queue || {};
+      renderQueue();
+      showCaptureMsg(`Captured ${res.data.periodMonth} (${res.matchedFields} fields): Bank ${fmt(res.data.bankSettlement)}, Earnings ${fmt(res.data.netEarnings)}`);
+    });
+  });
+
+  $("btn-clear-queue").addEventListener("click", async () => {
+    const res = await send({ type: "CLEAR_QUEUE" });
+    state.queue = res.queue || {};
+    renderQueue();
+  });
+
+  $("btn-submit-queue").addEventListener("click", async () => {
+    const months = Object.values(state.queue || {});
+    if (months.length === 0 || state.identityBlocked) return;
+    $("btn-submit-queue").disabled = true;
+    try {
+      const res = await send({ type: "SUBMIT_EARNINGS", months });
+      showCaptureMsg(`Submitted: ${res.data.submittedCount} month(s) • Skipped unchanged: ${res.data.skippedCount}`);
+      const clr = await send({ type: "CLEAR_QUEUE" });
+      state.queue = clr.queue || {};
+      renderQueue();
+      loadSyncStatus();
+    } catch (err) {
+      showCaptureMsg(err.message, true);
+    } finally {
+      $("btn-submit-queue").disabled = false;
+    }
+  });
+
+  $("btn-refresh-status").addEventListener("click", loadSyncStatus);
+}
+
+init();

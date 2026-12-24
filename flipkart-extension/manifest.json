@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Nexton P&L — Flipkart Manager Sync & Earnings",
+  "version": "1.0.0",
+  "description": "Account-locked Chrome Extension for Flipkart Seller Hub managers: live SKU profit/loss, Ads verdicts, and Earnings Summary capture for Admin review.",
+  "permissions": [
+    "storage",
+    "sidePanel",
+    "activeTab",
+    "tabs",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://seller.flipkart.com/*",
+    "https://*/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open Nexton Flipkart P&L Side Panel"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://seller.flipkart.com/*"
+      ],
+      "js": [
+        "content/earnings-hook.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://seller.flipkart.com/*"
+      ],
+      "js": [
+        "content/seller-hub.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -23,6 +23,7 @@ import {
   Trash2,
   FileSpreadsheet,
   Wallet,
+  Puzzle,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
@@ -39,6 +40,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/cohorts", label: "Monthly Cohorts", icon: CalendarRange },
   { href: "/net-earnings", label: "Net Earnings & Ads", icon: Wallet },
+  { href: "/seller-hub-sync", label: "Seller Hub Sync", icon: Puzzle },
   { href: "/official-pnl", label: "Official P&L Reports", icon: FileSpreadsheet },
   { href: "/uploads", label: "Uploads", icon: UploadCloud },
   { href: "/pnl", label: "P&L Analytics", icon: TrendingUp },

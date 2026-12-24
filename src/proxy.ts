@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { extractBearerToken, verifyAmzExtTokenSignature } from "@/lib/amazon/ext-auth";
+import { extractFkBearerToken, verifyFkExtTokenSignature } from "@/lib/flipkart/ext-auth";
 
 const AMZ_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -8,8 +9,22 @@ const AMZ_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, x-extension-token",
 };
 
+const FK_EXT_CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-extension-token, If-None-Match",
+  "Access-Control-Expose-Headers": "ETag",
+};
+
 function withAmzCors(res: NextResponse): NextResponse {
   for (const [k, v] of Object.entries(AMZ_CORS_HEADERS)) {
+    res.headers.set(k, v);
+  }
+  return res;
+}
+
+function withFkExtCors(res: NextResponse): NextResponse {
+  for (const [k, v] of Object.entries(FK_EXT_CORS_HEADERS)) {
     res.headers.set(k, v);
   }
   return res;
@@ -45,6 +60,11 @@ export async function proxy(request: NextRequest) {
     return new NextResponse(null, { status: 204, headers: AMZ_CORS_HEADERS });
   }
 
+  // Flipkart Extension CORS preflight (isolated to /api/flipkart/extension/* only)
+  if (pathname.startsWith("/api/flipkart/extension/") && request.method === "OPTIONS") {
+    return new NextResponse(null, { status: 204, headers: FK_EXT_CORS_HEADERS });
+  }
+
   // Always allow Next.js internals, static assets, and auth APIs
   if (
     pathname.startsWith("/_next") ||
@@ -67,6 +87,18 @@ export async function proxy(request: NextRequest) {
     }
   }
 
+  // Allow Flipkart Chrome Extension Bearer token on /api/flipkart/extension/* routes only
+  if (pathname.startsWith("/api/flipkart/extension/")) {
+    const fkToken = extractFkBearerToken(request);
+    if (fkToken) {
+      const verified = await verifyFkExtTokenSignature(fkToken);
+      if (verified) {
+        return withFkExtCors(NextResponse.next());
+      }
+      return withFkExtCors(NextResponse.json({ error: "Invalid Flipkart extension sync key" }, { status: 401 }));
+    }
+  }
+
   const token = request.cookies.get("nexton_session")?.value;
   const isAuthed = await verifySessionToken(token);
 
@@ -80,13 +112,17 @@ export async function proxy(request: NextRequest) {
   if (!isAuthed) {
     if (pathname.startsWith("/api/")) {
       const res = NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      return pathname.startsWith("/api/amazon/") ? withAmzCors(res) : res;
+      if (pathname.startsWith("/api/amazon/")) return withAmzCors(res);
+      if (pathname.startsWith("/api/flipkart/extension/")) return withFkExtCors(res);
+      return res;
     }
     const loginUrl = new URL("/login", request.url);
     return NextResponse.redirect(loginUrl);
   }
 
-  return pathname.startsWith("/api/amazon/") ? withAmzCors(NextResponse.next()) : NextResponse.next();
+  if (pathname.startsWith("/api/amazon/")) return withAmzCors(NextResponse.next());
+  if (pathname.startsWith("/api/flipkart/extension/")) return withFkExtCors(NextResponse.next());
+  return NextResponse.next();
 }
 
 export const config = {

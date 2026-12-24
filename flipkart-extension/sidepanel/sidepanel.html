@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexton Flipkart Manager</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <!-- CONNECT VIEW -->
+  <div id="connect-view" class="view">
+    <div class="brand-card">
+      <div class="brand-icon">N</div>
+      <div>
+        <h1>Nexton Flipkart P&amp;L</h1>
+        <p>Live Seller Hub Sync &amp; Manager Panel</p>
+      </div>
+    </div>
+
+    <div class="panel-card">
+      <label for="portal-url">Portal URL</label>
+      <input id="portal-url" type="url" placeholder="https://your-portal.vercel.app" />
+
+      <label for="sync-key">Admin Sync Key (nxfk_...)</label>
+      <input id="sync-key" type="password" placeholder="Paste key shared by Admin" />
+
+      <button id="btn-connect" class="btn-primary">Verify &amp; Connect</button>
+      <div id="connect-error" class="error-box hidden"></div>
+    </div>
+
+    <div class="hint-card">
+      <strong>How to connect:</strong> Admin opens <em>Nexton Portal → Seller Hub Sync → Manager Sync Keys</em>, generates a key for your store, and shares it with you.
+    </div>
+  </div>
+
+  <!-- MAIN VIEW -->
+  <div id="main-view" class="view hidden">
+    <header class="topbar">
+      <div class="acct-info">
+        <span id="acct-badge" class="acct-badge">STORE</span>
+        <span id="key-badge" class="scope-badge">Sync On</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-verify-store" class="icon-btn" title="Verify Seller Hub Store">🛡</button>
+        <button id="btn-refresh" class="icon-btn" title="Refresh data">↻</button>
+        <button id="btn-disconnect" class="icon-btn danger" title="Disconnect key">⎋</button>
+      </div>
+    </header>
+
+    <!-- IDENTITY SAFETY LOCK BANNER -->
+    <div id="identity-banner" class="identity-banner unbound hidden"></div>
+
+    <!-- MODE TOGGLE -->
+    <div class="mode-toggle">
+      <button id="mode-live" class="mode-btn active">Live Seller Hub</button>
+      <button id="mode-portal" class="mode-btn">Portal Verified</button>
+    </div>
+
+    <div class="controls-row">
+      <select id="month-select"></select>
+      <span id="cache-pill" class="cache-pill">Live</span>
+    </div>
+
+    <!-- KPI STRIP -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Net Sales</span>
+        <strong id="kpi-sales">₹0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Bank Cash</span>
+        <strong id="kpi-bank">₹0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Ads Spend</span>
+        <strong id="kpi-ads" class="amber">₹0</strong>
+      </div>
+      <div class="kpi-card accent">
+        <span id="kpi-profit-label" class="kpi-label">Net Profit</span>
+        <strong id="kpi-profit">₹0</strong>
+      </div>
+    </section>
+
+    <!-- TABS -->
+    <nav class="tabs four">
+      <button class="tab active" data-tab="skus">SKUs</button>
+      <button class="tab" data-tab="ads">Ads</button>
+      <button class="tab" data-tab="reports">Reports</button>
+      <button class="tab" data-tab="sync">Sync</button>
+    </nav>
+
+    <!-- TAB: SKUS -->
+    <section id="tab-skus" class="tab-panel">
+      <div id="live-sku-bar" class="panel-card compact">
+        <div class="row-between">
+          <span class="sync-sub"><strong>Live Mode:</strong> Uses Seller Hub SKUs + Portal Cost Sheet</span>
+          <button id="btn-capture-skus" class="text-btn">Capture SKUs</button>
+        </div>
+      </div>
+      <div class="search-row">
+        <input id="sku-search" type="search" placeholder="Search SKU, FSN, product..." />
+        <select id="sku-sort">
+          <option value="loss">Biggest Loss</option>
+          <option value="profit">Highest Profit</option>
+          <option value="ads">Highest Ads</option>
+          <option value="return">Highest Return %</option>
+          <option value="sales">Highest Sales</option>
+        </select>
+      </div>
+      <div class="chip-row" id="sku-chips">
+        <button class="chip active" data-filter="all">All</button>
+        <button class="chip profit" data-filter="profit">Profit</button>
+        <button class="chip loss" data-filter="loss">Loss</button>
+        <button class="chip" data-filter="missing">Needs Cost</button>
+        <button class="chip" data-filter="return">Ret &gt;30%</button>
+      </div>
+      <div id="sku-list" class="list-container"></div>
+    </section>
+
+    <!-- TAB: ADS -->
+    <section id="tab-ads" class="tab-panel hidden">
+      <div class="chip-row">
+        <button class="chip active" data-adview="sku">By SKU</button>
+        <button class="chip" data-adview="campaign">By Campaign</button>
+      </div>
+      <div id="ads-list" class="list-container"></div>
+    </section>
+
+    <!-- TAB: REPORTS AUTO-CAPTURE -->
+    <section id="tab-reports" class="tab-panel hidden">
+      <div class="panel-card compact">
+        <div class="row-between">
+          <div>
+            <div class="sync-title">Auto-Send Reports to Admin</div>
+            <p class="sync-sub">When ON, downloaded CSV/XLSX reports are sent straight to the Review Queue.</p>
+          </div>
+          <label class="switch">
+            <input id="toggle-auto-send" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel-card compact">
+        <div class="sync-title">Quick Open Seller Hub Pages</div>
+        <div class="launcher-grid">
+          <button class="launch-btn" data-url="https://seller.flipkart.com/index.html#dashboard/payments/earning-summary">Earnings Summary</button>
+          <button class="launch-btn" data-url="https://seller.flipkart.com/index.html#dashboard/reports/new">Report Center</button>
+          <button class="launch-btn" data-url="https://seller.flipkart.com/index.html#dashboard/orders/active">Orders</button>
+          <button class="launch-btn" data-url="https://seller.flipkart.com/index.html#dashboard/advertising">Ads Dashboard</button>
+        </div>
+      </div>
+
+      <div class="panel-card compact">
+        <div class="row-between">
+          <strong>Captured Reports (<span id="rep-count">0</span>)</strong>
+          <button id="btn-clear-reports" class="text-btn">Clear</button>
+        </div>
+        <div id="reports-list" class="queue-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB: EARNINGS SUMMARY SYNC -->
+    <section id="tab-sync" class="tab-panel hidden">
+      <div class="panel-card compact">
+        <div class="sync-title">Capture Earnings Summary</div>
+        <p class="sync-sub">Open Seller Hub → <strong>Payments → Earnings Summary → Tabular View</strong> and click Capture.</p>
+        <button id="btn-capture-dom" class="btn-primary">Capture Current Month Tab</button>
+        <div id="capture-msg" class="info-box hidden"></div>
+      </div>
+
+      <div class="panel-card compact">
+        <div class="row-between">
+          <strong>Ready to Submit (<span id="queue-count">0</span>)</strong>
+          <button id="btn-clear-queue" class="text-btn">Clear</button>
+        </div>
+        <div id="queue-list" class="queue-list"></div>
+        <button id="btn-submit-queue" class="btn-emerald" disabled>Submit to Portal for Review</button>
+      </div>
+
+      <div class="panel-card compact">
+        <div class="row-between">
+          <strong>Portal Review Status</strong>
+          <button id="btn-refresh-status" class="text-btn">Refresh</button>
+        </div>
+        <div id="status-list" class="status-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

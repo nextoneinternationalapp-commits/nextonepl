@@ -563,3 +563,147 @@ export const fkAdOrders = sqliteTable(
     index("idx_fk_ad_orders_batch").on(table.batchId),
   ]
 );
+
+// Revocable per-account Sync Keys for the Flipkart Manager Chrome Extension (flipkart-extension)
+export const fkExtKeys = sqliteTable(
+  "fk_ext_keys",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    tokenPrefix: text("token_prefix").notNull(),
+    scope: text("scope").notNull().default("read_and_submit"), // read_and_submit | read_only
+    hideCostSheet: integer("hide_cost_sheet", { mode: "boolean" }).notNull().default(false),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp" }),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_fk_ext_keys_hash").on(table.tokenHash),
+    index("idx_fk_ext_keys_account").on(table.accountId),
+  ]
+);
+
+// Captured Flipkart Seller Hub Earnings Summary submissions (Pending -> Admin Approved / Rejected)
+export const fkEarningsSubmissions = sqliteTable(
+  "fk_earnings_submissions",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    keyId: text("key_id"),
+    submittedByLabel: text("submitted_by_label").notNull(),
+    periodMonth: text("period_month").notNull(), // YYYY-MM
+    status: text("status").notNull().default("pending"), // pending | approved | rejected | superseded
+    sourceType: text("source_type").notNull().default("api_capture"), // api_capture | dom_capture | manual
+    payloadHash: text("payload_hash").notNull(),
+    grossUnits: integer("gross_units").notNull().default(0),
+    grossSales: real("gross_sales").notNull().default(0),
+    returnsUnits: integer("returns_units").notNull().default(0),
+    returnsAndCancellations: real("returns_and_cancellations").notNull().default(0),
+    estimatedNetSales: real("estimated_net_sales").notNull().default(0),
+    shopsyBuyerFees: real("shopsy_buyer_fees").notNull().default(0),
+    sellerFundedDiscount: real("seller_funded_discount").notNull().default(0),
+    netUnits: integer("net_units").notNull().default(0),
+    netSales: real("net_sales").notNull().default(0),
+    feesAndCosts: real("fees_and_costs").notNull().default(0),
+    marketplaceFeesJson: text("marketplace_fees_json"),
+    serviceFeesJson: text("service_fees_json"),
+    taxes: real("taxes").notNull().default(0),
+    rewardsAndSpf: real("rewards_and_spf").notNull().default(0),
+    bankSettlement: real("bank_settlement").notNull().default(0),
+    bankSettlementBadge: real("bank_settlement_badge"),
+    inputTaxCredits: real("input_tax_credits").notNull().default(0),
+    netEarnings: real("net_earnings").notNull().default(0),
+    rawJson: text("raw_json"),
+    diffJson: text("diff_json"),
+    submittedAt: integer("submitted_at", { mode: "timestamp" }).notNull(),
+    reviewedAt: integer("reviewed_at", { mode: "timestamp" }),
+    reviewNote: text("review_note"),
+  },
+  (table) => [
+    index("idx_fk_earn_sub_acc_mo").on(table.accountId, table.periodMonth),
+    index("idx_fk_earn_sub_acc_status").on(table.accountId, table.status),
+  ]
+);
+
+// Bound Flipkart Seller Hub identity per Nexton account (Account Safety Lock)
+export const fkExtBindings = sqliteTable(
+  "fk_ext_bindings",
+  {
+    accountId: text("account_id")
+      .primaryKey()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    sellerId: text("seller_id"),
+    sellerName: text("seller_name"),
+    gstin: text("gstin"),
+    boundAt: integer("bound_at", { mode: "timestamp" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+  }
+);
+
+// Official report files auto-captured by flipkart-extension waiting for Admin Accept/Reject
+export const fkReportSubmissions = sqliteTable(
+  "fk_report_submissions",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    keyId: text("key_id"),
+    submittedByLabel: text("submitted_by_label").notNull(),
+    fileName: text("file_name").notNull(),
+    uploadType: text("upload_type").notNull().default("unknown"), // orders | payments | ads | ad_orders | unknown
+    mimeType: text("mime_type"),
+    fileSizeBytes: integer("file_size_bytes").notNull().default(0),
+    fileHash: text("file_hash").notNull(),
+    rowCount: integer("row_count").notNull().default(0),
+    dateFrom: text("date_from"),
+    dateTo: text("date_to"),
+    skuMatchPct: real("sku_match_pct"),
+    identityStatus: text("identity_status").notNull().default("unbound"), // matched | warning | mismatch | unbound
+    status: text("status").notNull().default("pending"), // pending | approved | rejected
+    contentBase64: text("content_base64"),
+    metaJson: text("meta_json"),
+    reviewNote: text("review_note"),
+    submittedAt: integer("submitted_at", { mode: "timestamp" }).notNull(),
+    reviewedAt: integer("reviewed_at", { mode: "timestamp" }),
+  },
+  (table) => [
+    index("idx_fk_rep_sub_acc_status").on(table.accountId, table.status),
+    index("idx_fk_rep_sub_acc_hash").on(table.accountId, table.fileHash),
+  ]
+);
+
+// SKU-wise live snapshots captured from Seller Hub Earnings Summary SKU tab
+export const fkEarningsSkuSnapshots = sqliteTable(
+  "fk_earnings_sku_snapshots",
+  {
+    id: text("id").primaryKey(),
+    submissionId: text("submission_id")
+      .notNull()
+      .references(() => fkEarningsSubmissions.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    periodMonth: text("period_month").notNull(),
+    sku: text("sku").notNull(),
+    grossUnits: integer("gross_units").notNull().default(0),
+    netUnits: integer("net_units").notNull().default(0),
+    netSales: real("net_sales").notNull().default(0),
+    bankSettlement: real("bank_settlement").notNull().default(0),
+    netEarnings: real("net_earnings").notNull().default(0),
+    feesAndCosts: real("fees_and_costs").notNull().default(0),
+    adsCost: real("ads_cost").notNull().default(0),
+    cogsEstimated: real("cogs_estimated"),
+    netProfitEstimated: real("net_profit_estimated"),
+  },
+  (table) => [
+    index("idx_fk_earn_sku_sub").on(table.submissionId),
+    index("idx_fk_earn_sku_acc_mo").on(table.accountId, table.periodMonth),
+  ]
+);
