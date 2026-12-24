@@ -345,6 +345,41 @@
     };
   }
 
+  function scrapeAdsDom() {
+    const docs = getAccessibleDocuments();
+    const campaigns = [];
+    for (const doc of docs) {
+      const rows = Array.from(doc.querySelectorAll("table tbody tr, [role='row']"));
+      for (const tr of rows) {
+        const txt = (tr.textContent || "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length < 8) continue;
+        const curr = txt.match(/[+-]?\s*₹\s*[\d,]+(?:\.\d+)?/g) || [];
+        if (curr.length === 0) continue;
+        const nameCell = tr.querySelector("td, [role='cell']");
+        const name = (nameCell?.textContent || txt.slice(0, 32)).replace(/\s+/g, " ").trim();
+        if (/^(campaign|ad group|total|name|summary)$/i.test(name)) continue;
+        const spend = parseCurrency(curr[0]);
+        const revenue = curr.length >= 2 ? parseCurrency(curr[1]) : 0;
+        const roas = spend > 0 ? Number((revenue / spend).toFixed(2)) : 0;
+        campaigns.push({
+          campaignName: name.slice(0, 48),
+          reportType: "LIVE",
+          skuCount: 1,
+          adSpend: spend,
+          adRevenue: revenue,
+          roas,
+          clicks: 0,
+          verdict: roas >= 3 ? "scale" : roas >= 1.5 ? "optimize" : spend > 0 ? "stop" : "monitor",
+          verdictLabel: roas >= 3 ? "Scale" : roas >= 1.5 ? "Optimize" : spend > 0 ? "Stop" : "Monitor",
+          reason: `Live Seller Hub capture (ROAS ${roas.toFixed(2)}x)`,
+        });
+        if (campaigns.length >= 60) break;
+      }
+      if (campaigns.length > 0) break;
+    }
+    return { ok: campaigns.length > 0, count: campaigns.length, campaigns };
+  }
+
   function navigateSidebar(targetLabel) {
     const want = String(targetLabel || "").trim().toLowerCase();
     // Target elements visually inside Flipkart's left sidebar (left edge < 120px)
@@ -384,6 +419,10 @@
       }
       if (msg.type === "SCRAPE_SKU_TABLE_DOM") {
         sendResponse(scrapeSkuTableDom());
+        return false;
+      }
+      if (msg.type === "SCRAPE_ADS_DOM") {
+        sendResponse(scrapeAdsDom());
         return false;
       }
     } catch (err) {

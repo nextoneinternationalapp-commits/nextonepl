@@ -118,4 +118,43 @@
     });
     return origSend.apply(this, args);
   };
+
+  // Intercept Blob downloads (e.g., Earnings Summary "↓ Download Report" & CSV exports)
+  const blobStore = new Map();
+  const origCreateObjUrl = URL.createObjectURL;
+  if (typeof origCreateObjUrl === "function") {
+    URL.createObjectURL = function (blob) {
+      const url = origCreateObjUrl.call(URL, blob);
+      try {
+        if (blob && blob.size > 0 && blob.size <= 5_500_000) {
+          const t = String(blob.type || "").toLowerCase();
+          if (t.includes("csv") || t.includes("sheet") || t.includes("excel") || t.includes("octet-stream")) {
+            blobStore.set(url, blob);
+            setTimeout(() => blobStore.delete(url), 60000);
+          }
+        }
+      } catch (_) {}
+      return url;
+    };
+  }
+  document.addEventListener("click", (ev) => {
+    try {
+      const a = ev.target && ev.target.closest ? ev.target.closest("a[download], a[href^='blob:']") : null;
+      if (!a) return;
+      const href = a.getAttribute("href") || "";
+      const blob = blobStore.get(href);
+      if (blob) {
+        const fileName = a.getAttribute("download") || "flipkart-report.csv";
+        blob.arrayBuffer().then((buf) => {
+          notify("REPORT_CAPTURED", {
+            url: href,
+            fileName,
+            mimeType: blob.type || "application/octet-stream",
+            contentBase64: arrayBufferToBase64(buf),
+            sizeBytes: buf.byteLength,
+          });
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }, true);
 })();

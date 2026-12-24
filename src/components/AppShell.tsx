@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
   Wallet,
   Puzzle,
+  Sparkles as SparklesIcon,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
@@ -40,6 +41,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/cohorts", label: "Monthly Cohorts", icon: CalendarRange },
   { href: "/net-earnings", label: "Net Earnings & Ads", icon: Wallet },
+  { href: "/extension-dashboard", label: "Extension Hub", icon: SparklesIcon },
   { href: "/seller-hub-sync", label: "Seller Hub Sync", icon: Puzzle },
   { href: "/official-pnl", label: "Official P&L Reports", icon: FileSpreadsheet },
   { href: "/uploads", label: "Uploads", icon: UploadCloud },

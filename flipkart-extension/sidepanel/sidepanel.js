@@ -11,6 +11,8 @@ const state = {
   skuSearch: "",
   adView: "sku",
   queue: {},
+  syncedMonths: {}, // { "YYYY-MM": latest row from /sync-status }
+  liveAdsRows: [],
   localReports: [],
   identityBlocked: false,
 };
@@ -65,8 +67,14 @@ async function runIdentityCheck() {
 function populateMonths(months, selected) {
   const sel = $("month-select");
   const cur = selected || sel.value || "all";
-  const opts = [{ v: "all", l: "All Loaded Periods" }].concat(
-    (months || []).map((m) => ({ v: m, l: m }))
+  const allSet = new Set([
+    ...(months || []),
+    ...Object.keys(state.syncedMonths || {}),
+    ...Object.keys(state.queue || {}),
+  ]);
+  const sorted = Array.from(allSet).filter((m) => /^\d{4}-\d{2}$/.test(m)).sort().reverse();
+  const opts = [{ v: "all", l: sorted.length > 0 ? `All Synced Months (${sorted.length})` : "All Loaded Periods" }].concat(
+    sorted.map((m) => ({ v: m, l: m }))
   );
   sel.innerHTML = opts
     .map((o) => `<option value="${o.v}" ${o.v === cur ? "selected" : ""}>${o.l}</option>`)
@@ -105,29 +113,59 @@ function computeLiveSkuRows() {
 }
 
 function renderKpis() {
-  if (state.mode === "live" && state.liveSkuRows.length > 0) {
-    const rows = computeLiveSkuRows();
-    const sales = rows.reduce((a, r) => a + r.netSales, 0);
-    const bank = rows.reduce((a, r) => a + r.bankSettlement, 0);
-    const ads = rows.reduce((a, r) => a + r.adsCost, 0);
-    const costed = rows.filter((r) => r.hasCost);
-    const p = costed.length > 0
-      ? costed.reduce((a, r) => a + (r.netProfit || 0), 0)
-      : rows.reduce((a, r) => a + r.preCogsEarning, 0);
-    $("kpi-sales").textContent = fmt(sales);
-    $("kpi-bank").textContent = fmt(bank);
-    $("kpi-ads").textContent = fmt(ads);
-    $("kpi-profit-label").textContent = costed.length > 0 ? "Live Net Profit" : "Live Pre-COGS";
-    $("kpi-profit").textContent = fmt(p);
-    return;
+  const selMonth = $("month-select").value || "all";
+
+  if (state.mode === "live") {
+    // Combine server-synced months + local queued months (always persisted!)
+    const merged = {};
+    for (const [ym, entry] of Object.entries(state.syncedMonths || {})) {
+      if (entry?.latest) merged[ym] = entry.latest;
+    }
+    for (const [ym, q] of Object.entries(state.queue || {})) {
+      merged[ym] = q;
+    }
+    const keys = selMonth === "all" ? Object.keys(merged) : merged[selMonth] ? [selMonth] : [];
+    if (keys.length > 0) {
+      let sales = 0, bank = 0, earn = 0;
+      for (const k of keys) {
+        sales += Number(merged[k].netSales || 0);
+        bank += Number(merged[k].bankSettlement || 0);
+        earn += Number(merged[k].netEarnings || 0);
+      }
+      const adsSum = (state.liveAdsRows || []).reduce((a, r) => a + Number(r.adSpend || 0), 0);
+      $("kpi-sales").textContent = fmt(sales);
+      $("kpi-bank").textContent = fmt(bank);
+      $("kpi-ads").textContent = fmt(adsSum);
+      $("kpi-profit-label").textContent = selMonth === "all" ? `Live Earnings (${keys.length} mo)` : `Live Earnings (${selMonth})`;
+      $("kpi-profit").textContent = fmt(earn);
+      return;
+    }
+
+    if (state.liveSkuRows.length > 0) {
+      const rows = computeLiveSkuRows();
+      const sales = rows.reduce((a, r) => a + r.netSales, 0);
+      const bank = rows.reduce((a, r) => a + r.bankSettlement, 0);
+      const ads = rows.reduce((a, r) => a + r.adsCost, 0);
+      const costed = rows.filter((r) => r.hasCost);
+      const p = costed.length > 0
+        ? costed.reduce((a, r) => a + (r.netProfit || 0), 0)
+        : rows.reduce((a, r) => a + r.preCogsEarning, 0);
+      $("kpi-sales").textContent = fmt(sales);
+      $("kpi-bank").textContent = fmt(bank);
+      $("kpi-ads").textContent = fmt(ads);
+      $("kpi-profit-label").textContent = costed.length > 0 ? "Live Net Profit" : "Live Pre-COGS";
+      $("kpi-profit").textContent = fmt(p);
+      return;
+    }
   }
+
   const wf = state.metrics?.waterfall || {};
   $("kpi-sales").textContent = fmt(wf.netSales);
   $("kpi-bank").textContent = fmt(wf.actualBankCash ?? wf.ordersSettlement);
   $("kpi-ads").textContent = fmt(wf.adsCost);
   const hasCost = (wf.costedSkuCount || 0) > 0;
   const p = hasCost ? wf.verifiedNetProfit : wf.actualEarnings;
-  $("kpi-profit-label").textContent = hasCost ? "Verified Net Profit" : "Actual Earnings (Pre-COGS)";
+  $("kpi-profit-label").textContent = hasCost ? "Verified Net Profit" : "Portal Actual Earnings";
   $("kpi-profit").textContent = fmt(p);
 }
 
@@ -210,12 +248,15 @@ function renderSkus() {
 
 function renderAds() {
   const el = $("ads-list");
-  const rows = state.adView === "sku"
-    ? [...(state.metrics?.adSkuRows || [])].sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0))
-    : [...(state.metrics?.adCampaignRows || [])].sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0));
+  const portalRows = state.adView === "sku"
+    ? [...(state.metrics?.adSkuRows || [])]
+    : [...(state.metrics?.adCampaignRows || [])];
+  const rows = (state.mode === "live" && state.liveAdsRows.length > 0 && portalRows.length === 0)
+    ? [...state.liveAdsRows]
+    : portalRows.sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0));
 
   if (rows.length === 0) {
-    el.innerHTML = `<div class="hint-card">No ad data found for this period.</div>`;
+    el.innerHTML = `<div class="hint-card">No ad data yet. Open <em>Seller Hub → Ads</em> and click <strong>Capture Ads</strong> above, or upload PLA/PCA reports in the portal.</div>`;
     return;
   }
 
@@ -302,6 +343,9 @@ async function loadSyncStatus() {
   const el = $("status-list");
   try {
     const res = await send({ type: "FETCH_SYNC_STATUS" });
+    state.syncedMonths = res.data?.months || {};
+    populateMonths(state.metrics?.availableMonths, $("month-select").value);
+    renderKpis();
     const list = res.data?.recent || [];
     if (list.length === 0) {
       el.innerHTML = `<div class="reason-text">No submissions yet.</div>`;
@@ -456,12 +500,62 @@ async function init() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) return;
     chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_SKU_TABLE_DOM" }, async (res) => {
-      if (chrome.runtime.lastError || !res?.ok) return;
+      if (chrome.runtime.lastError || !res?.ok) {
+        $("sku-list").innerHTML = `<div class="error-box">No SKU table detected on this tab. Open Seller Hub → Earnings Summary → SKU tab (or Listings) and retry.</div>`;
+        return;
+      }
       state.liveSkuRows = res.skuRows || [];
       await send({ type: "SAVE_LIVE_SKUS", skuRows: state.liveSkuRows });
       renderKpis();
       renderSkus();
     });
+  });
+
+  $("btn-capture-ads").addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) return;
+    chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_ADS_DOM" }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) {
+        $("ads-list").innerHTML = `<div class="error-box">No Ads table detected on this tab. Open Seller Hub → Ads Dashboard and retry.</div>`;
+        return;
+      }
+      state.liveAdsRows = res.campaigns || [];
+      renderKpis();
+      renderAds();
+    });
+  });
+
+  $("report-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const msgEl = $("report-msg");
+    msgEl.className = "info-box";
+    msgEl.textContent = `Reading ${file.name}…`;
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      const res = await send({
+        type: "REPORT_FILE_INTERCEPTED",
+        fileName: file.name,
+        mimeType: file.type || "application/octet-stream",
+        contentBase64: btoa(bin),
+        sizeBytes: buf.byteLength,
+      });
+      const cfg = await send({ type: "GET_CONFIG" });
+      state.localReports = cfg.config.pendingReportsLocal || [];
+      renderReports();
+      msgEl.textContent = res.item?.status === "sent"
+        ? `Sent "${file.name}" straight to Admin Review Queue!`
+        : `Added "${file.name}" to list below — click Send to submit.`;
+    } catch (err) {
+      msgEl.className = "error-box";
+      msgEl.textContent = err.message;
+    }
+    e.target.value = "";
   });
 
   $("sku-search").addEventListener("input", (e) => { state.skuSearch = e.target.value; renderSkus(); });
