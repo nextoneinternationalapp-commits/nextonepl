@@ -217,7 +217,17 @@ export default function SellerHubSyncPage() {
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAccountId) return;
+    if (!selectedAccountId || creatingKey) return;
+    const labelToUse = newLabel.trim() || "Account Manager";
+    const dupActive = keys.find(
+      (k) => !k.revokedAt && k.label.trim().toLowerCase() === labelToUse.toLowerCase()
+    );
+    if (dupActive) {
+      const ok = window.confirm(
+        `An active key named "${dupActive.label}" already exists.\n\nCreate another key anyway? (Tip: use a different label or revoke the old one first.)`
+      );
+      if (!ok) return;
+    }
     setCreatingKey(true);
     setFreshToken(null);
     try {
@@ -226,7 +236,7 @@ export default function SellerHubSyncPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accountId: selectedAccountId,
-          label: newLabel.trim() || "Account Manager",
+          label: labelToUse,
           scope: newScope,
           hideCostSheet: newHideCost,
         }),

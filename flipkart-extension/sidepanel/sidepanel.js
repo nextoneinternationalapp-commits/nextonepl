@@ -166,7 +166,13 @@ function renderSkus() {
 
   const el = $("sku-list");
   if (filtered.length === 0) {
-    el.innerHTML = `<div class="hint-card">No SKUs match this filter.</div>`;
+    if (rows.length === 0 && useLive) {
+      el.innerHTML = `<div class="hint-card"><strong>No Live SKUs captured yet.</strong><br/>Go to <em>Seller Hub → Payments → Earnings Summary (SKU tab)</em> or <em>Listings</em>, then click <strong>Capture SKUs</strong> above.</div>`;
+    } else if (rows.length === 0) {
+      el.innerHTML = `<div class="hint-card"><strong>No data uploaded in Portal for ${state.account?.name || "this account"} yet.</strong><br/>Upload Orders/Payments reports in the portal — or switch to <strong>Live Seller Hub</strong> and capture from the active Seller Hub tab.</div>`;
+    } else {
+      el.innerHTML = `<div class="hint-card">No SKUs match this filter.</div>`;
+    }
     return;
   }
 
@@ -423,7 +429,19 @@ async function init() {
   });
 
   document.querySelectorAll(".launch-btn").forEach((b) => {
-    b.addEventListener("click", () => chrome.tabs.create({ url: b.dataset.url }));
+    b.addEventListener("click", async () => {
+      const label = b.dataset.nav;
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) {
+        chrome.tabs.create({ url: "https://seller.flipkart.com/index.html#dashboard/home-page" });
+        return;
+      }
+      chrome.tabs.sendMessage(tab.id, { type: "NAVIGATE_SIDEBAR", label }, (res) => {
+        if (chrome.runtime.lastError || !res?.ok) {
+          chrome.tabs.update(tab.id, { url: "https://seller.flipkart.com/index.html#dashboard/home-page" });
+        }
+      });
+    });
   });
 
   $("btn-clear-reports").addEventListener("click", async () => {

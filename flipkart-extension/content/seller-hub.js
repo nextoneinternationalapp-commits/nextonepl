@@ -66,17 +66,13 @@
     const gstin = gstinMatch ? gstinMatch[1] : null;
 
     let sellerName = null;
-    const headerSelectors = [
-      "header button",
-      "header [class*='seller']",
-      "header [class*='store']",
-      "[data-testid*='seller']",
-      "[class*='profile'] span",
-    ];
-    for (const sel of headerSelectors) {
-      const el = document.querySelector(sel);
+    const headerCandidates = Array.from(
+      document.querySelectorAll("header button, header a, header [role='button'], nav button, [class*='seller'], [class*='store'], [class*='profile'], [class*='user-name']")
+    );
+    const ignoreRe = /^(help|menu|login|logout|bell|home|notifications?|ask setu ai|setu|ai|search|reload|skip|close|english|hi)$/i;
+    for (const el of headerCandidates) {
       const t = (el?.textContent || "").replace(/\s+/g, " ").trim();
-      if (t && t.length >= 3 && t.length <= 48 && !/^(help|menu|login|logout|bell|home|notifications?)$/i.test(t)) {
+      if (t && t.length >= 3 && t.length <= 48 && !ignoreRe.test(t) && !/^\d+$/.test(t) && !/₹/.test(t)) {
         sellerName = t;
         break;
       }
@@ -200,10 +196,31 @@
     };
   }
 
+  function navigateSidebar(targetLabel) {
+    const want = String(targetLabel || "").trim().toLowerCase();
+    // Search left sidebar links/buttons/items in Flipkart Seller Hub
+    const items = Array.from(
+      document.querySelectorAll("aside a, aside button, nav a, nav button, [role='menuitem'], [class*='sidebar'] a, [class*='sidebar'] div, [class*='nav'] a, [class*='nav'] span")
+    );
+    for (const el of items) {
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (txt === want || txt.startsWith(want + " ")) {
+        const clickable = el.closest("a, button, [role='menuitem'], [role='button']") || el;
+        clickable.click();
+        return { ok: true, navigatedTo: targetLabel };
+      }
+    }
+    return { ok: false, error: `Could not find "${targetLabel}" in Seller Hub sidebar.` };
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       if (msg.type === "GET_SELLER_IDENTITY") {
         sendResponse({ ok: true, identity: extractSellerIdentity() });
+        return false;
+      }
+      if (msg.type === "NAVIGATE_SIDEBAR") {
+        sendResponse(navigateSidebar(msg.label));
         return false;
       }
       if (msg.type === "SCRAPE_EARNINGS_DOM") {
