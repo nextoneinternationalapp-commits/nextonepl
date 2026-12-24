@@ -121,9 +121,10 @@
     <section id="tab-ads" class="tab-panel hidden">
       <div class="panel-card compact">
         <div class="row-between">
-          <span class="sync-sub"><strong>Live Ads:</strong> Capture from Seller Hub Ads tab</span>
+          <span class="sync-sub"><strong>Live Ads:</strong> Open Campaign Manager &amp; capture</span>
           <button id="btn-capture-ads" class="text-btn">Capture Ads</button>
         </div>
+        <div id="ads-summary-strip" class="ads-strip hidden"></div>
       </div>
       <div class="chip-row">
         <button class="chip active" data-adview="sku">By SKU</button>
@@ -158,11 +159,11 @@
       </div>
 
       <div class="panel-card compact">
-        <div class="sync-title">Manual Report Drop / Pick (100% Reliable)</div>
-        <p class="sync-sub">Drag or pick any downloaded Orders, Payments, or Ads CSV/XLSX file to send straight to Admin Review.</p>
+        <div class="sync-title">Upload / Drop Reports (Multiple Supported)</div>
+        <p class="sync-sub">Select one or multiple downloaded CSV/XLSX reports (Earnings Summary P&amp;L, Orders, Payments, Ads) to send straight to Admin Review.</p>
         <label class="file-drop" for="report-file-input">
-          <input id="report-file-input" type="file" accept=".csv,.xlsx,.xls" hidden />
-          <span>Choose or Drop CSV / XLSX Report</span>
+          <input id="report-file-input" type="file" accept=".csv,.xlsx,.xls" multiple hidden />
+          <span>Choose or Drop CSV / XLSX Report(s)</span>
         </label>
         <div id="report-msg" class="info-box hidden"></div>
       </div>

@@ -12,6 +12,7 @@ const state = {
   adView: "sku",
   queue: {},
   syncedMonths: {}, // { "YYYY-MM": latest row from /sync-status }
+  liveAdsData: null,
   liveAdsRows: [],
   localReports: [],
   identityBlocked: false,
@@ -132,7 +133,8 @@ function renderKpis() {
         bank += Number(merged[k].bankSettlement || 0);
         earn += Number(merged[k].netEarnings || 0);
       }
-      const adsSum = (state.liveAdsRows || []).reduce((a, r) => a + Number(r.adSpend || 0), 0);
+      const adsSum = Number(state.liveAdsData?.summary?.adSpends || 0) ||
+        (state.liveAdsRows || []).reduce((a, r) => a + Number(r.adSpend || 0), 0);
       $("kpi-sales").textContent = fmt(sales);
       $("kpi-bank").textContent = fmt(bank);
       $("kpi-ads").textContent = fmt(adsSum);
@@ -247,16 +249,32 @@ function renderSkus() {
 }
 
 function renderAds() {
+  const strip = $("ads-summary-strip");
+  const s = state.liveAdsData?.summary;
+  if (s && (s.adSpends > 0 || s.walletBalance > 0 || s.views > 0)) {
+    strip.classList.remove("hidden");
+    strip.innerHTML = `
+      <div class="ads-stat"><span>Spend</span><b>${fmt(s.adSpends)}</b></div>
+      <div class="ads-stat"><span>ROI</span><b>${s.roi || 0}x</b></div>
+      <div class="ads-stat"><span>Wallet</span><b>${fmt(s.walletBalance)}</b></div>
+      <div class="ads-stat"><span>Views</span><b>${Math.round(s.views || 0).toLocaleString("en-IN")}</b></div>
+      <div class="ads-stat"><span>Clicks</span><b>${Math.round(s.clicks || 0).toLocaleString("en-IN")}</b></div>
+      <div class="ads-stat"><span>CTR / Units</span><b>${s.ctr || 0}% / ${s.unitsSold || 0}</b></div>
+    `;
+  } else {
+    strip.classList.add("hidden");
+  }
+
   const el = $("ads-list");
   const portalRows = state.adView === "sku"
     ? [...(state.metrics?.adSkuRows || [])]
     : [...(state.metrics?.adCampaignRows || [])];
-  const rows = (state.mode === "live" && state.liveAdsRows.length > 0 && portalRows.length === 0)
+  const rows = (state.mode === "live" && state.liveAdsRows.length > 0 && (state.adView === "campaign" || portalRows.length === 0))
     ? [...state.liveAdsRows]
     : portalRows.sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0));
 
   if (rows.length === 0) {
-    el.innerHTML = `<div class="hint-card">No ad data yet. Open <em>Seller Hub → Ads</em> and click <strong>Capture Ads</strong> above, or upload PLA/PCA reports in the portal.</div>`;
+    el.innerHTML = `<div class="hint-card">No ad data yet. Open <em>Seller Hub → Ads (Campaign Manager)</em> and click <strong>Capture Ads</strong> above, or drop a PLA/PCA CSV in <strong>Reports</strong>.</div>`;
     return;
   }
 
@@ -397,6 +415,8 @@ async function init() {
   state.queue = config.capturedQueue || {};
   state.localReports = config.pendingReportsLocal || [];
   state.liveSkuRows = config.liveSkuRows || [];
+  state.liveAdsData = config.liveAdsData || null;
+  state.liveAdsRows = config.liveAdsData?.campaigns || [];
   renderQueue();
   renderReports();
   if (config.lastIdentityCheck) renderIdentityBanner(config.lastIdentityCheck);
@@ -514,43 +534,53 @@ async function init() {
   $("btn-capture-ads").addEventListener("click", async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) return;
-    chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_ADS_DOM" }, (res) => {
+    chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_ADS_DOM" }, async (res) => {
       if (chrome.runtime.lastError || !res?.ok) {
-        $("ads-list").innerHTML = `<div class="error-box">No Ads table detected on this tab. Open Seller Hub → Ads Dashboard and retry.</div>`;
+        $("ads-list").innerHTML = `<div class="error-box">No Ads data detected. Open Seller Hub → Ads (Campaign Manager) and refresh the page once, then retry.</div>`;
         return;
       }
+      state.liveAdsData = { summary: res.summary || {}, campaigns: res.campaigns || [] };
       state.liveAdsRows = res.campaigns || [];
+      await send({ type: "SAVE_LIVE_ADS", summary: res.summary, campaigns: res.campaigns });
+      state.adView = "campaign";
+      document.querySelectorAll("[data-adview]").forEach((x) => {
+        x.classList.toggle("active", x.dataset.adview === "campaign");
+      });
       renderKpis();
       renderAds();
     });
   });
 
   $("report-file-input").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
     const msgEl = $("report-msg");
     msgEl.className = "info-box";
-    msgEl.textContent = `Reading ${file.name}…`;
+    msgEl.textContent = `Processing ${files.length} file(s)…`;
+    let sent = 0;
+    let queued = 0;
     try {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      for (const file of files) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        const res = await send({
+          type: "REPORT_FILE_INTERCEPTED",
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          contentBase64: btoa(bin),
+          sizeBytes: buf.byteLength,
+        });
+        if (res.item?.status === "sent") sent++;
+        else queued++;
       }
-      const res = await send({
-        type: "REPORT_FILE_INTERCEPTED",
-        fileName: file.name,
-        mimeType: file.type || "application/octet-stream",
-        contentBase64: btoa(bin),
-        sizeBytes: buf.byteLength,
-      });
       const cfg = await send({ type: "GET_CONFIG" });
       state.localReports = cfg.config.pendingReportsLocal || [];
       renderReports();
-      msgEl.textContent = res.item?.status === "sent"
-        ? `Sent "${file.name}" straight to Admin Review Queue!`
-        : `Added "${file.name}" to list below — click Send to submit.`;
+      msgEl.textContent = `Done: ${sent} sent to Admin Review Queue • ${queued} ready below.`;
     } catch (err) {
       msgEl.className = "error-box";
       msgEl.textContent = err.message;

@@ -24,6 +24,7 @@ async function getConfig() {
     capturedQueue: {},
     pendingReportsLocal: [],
     liveSkuRows: [],
+    liveAdsData: null,
     lastIdentityCheck: null,
     lastApiSnapshot: null,
   });
@@ -160,6 +161,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "SAVE_LIVE_SKUS") {
         await chrome.storage.local.set({ liveSkuRows: msg.skuRows || [] });
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (msg.type === "SAVE_LIVE_ADS") {
+        await chrome.storage.local.set({
+          liveAdsData: {
+            summary: msg.summary || {},
+            campaigns: msg.campaigns || [],
+            capturedAt: Date.now(),
+          },
+        });
         sendResponse({ ok: true });
         return;
       }

@@ -345,39 +345,163 @@
     };
   }
 
+  function parseCompactNumber(str) {
+    if (!str) return 0;
+    const s = String(str).replace(/₹|,|\s|\u20b9/g, "").replace(/\u2212/g, "-").trim();
+    const m = s.match(/([+-]?\d+(?:\.\d+)?)([kKlLmM]?)/);
+    if (!m) return 0;
+    let v = Number(m[1]);
+    const suffix = (m[2] || "").toLowerCase();
+    if (suffix === "k") v *= 1000;
+    else if (suffix === "l") v *= 100000;
+    else if (suffix === "m") v *= 1000000;
+    return Number(v.toFixed(2));
+  }
+
   function scrapeAdsDom() {
     const docs = getAccessibleDocuments();
+    const summary = {
+      walletBalance: 0,
+      dateRange: "",
+      adSpends: 0,
+      roi: 0,
+      views: 0,
+      clicks: 0,
+      ctr: 0,
+      unitsSold: 0,
+      totalCampaigns: 0,
+    };
     const campaigns = [];
+
     for (const doc of docs) {
-      const rows = Array.from(doc.querySelectorAll("table tbody tr, [role='row']"));
-      for (const tr of rows) {
-        const txt = (tr.textContent || "").replace(/\s+/g, " ").trim();
-        if (!txt || txt.length < 8) continue;
-        const curr = txt.match(/[+-]?\s*₹\s*[\d,]+(?:\.\d+)?/g) || [];
-        if (curr.length === 0) continue;
-        const nameCell = tr.querySelector("td, [role='cell']");
-        const name = (nameCell?.textContent || txt.slice(0, 32)).replace(/\s+/g, " ").trim();
-        if (/^(campaign|ad group|total|name|summary)$/i.test(name)) continue;
-        const spend = parseCurrency(curr[0]);
-        const revenue = curr.length >= 2 ? parseCurrency(curr[1]) : 0;
-        const roas = spend > 0 ? Number((revenue / spend).toFixed(2)) : 0;
-        campaigns.push({
-          campaignName: name.slice(0, 48),
-          reportType: "LIVE",
-          skuCount: 1,
-          adSpend: spend,
-          adRevenue: revenue,
-          roas,
-          clicks: 0,
-          verdict: roas >= 3 ? "scale" : roas >= 1.5 ? "optimize" : spend > 0 ? "stop" : "monitor",
-          verdictLabel: roas >= 3 ? "Scale" : roas >= 1.5 ? "Optimize" : spend > 0 ? "Stop" : "Monitor",
-          reason: `Live Seller Hub capture (ROAS ${roas.toFixed(2)}x)`,
-        });
-        if (campaigns.length >= 60) break;
+      const fullText = doc.body?.innerText || "";
+      const lines = fullText
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+
+      // 1) Parse top Campaign Manager KPI strip
+      const walletM = fullText.match(/Available wallet balance:\s*₹\s*([\d,]+(?:\.\d+)?)/i);
+      if (walletM) summary.walletBalance = parseCurrency(walletM[1]);
+
+      const rangeM = fullText.match(/Showing data from\s+([^\n]+)/i);
+      if (rangeM) summary.dateRange = rangeM[1].trim().slice(0, 60);
+
+      const totalCampM = fullText.match(/Showing\s+(\d+)\s+Campaigns?/i);
+      if (totalCampM) summary.totalCampaigns = Number(totalCampM[1]);
+
+      for (let i = 0; i < lines.length; i++) {
+        const low = lines[i].toLowerCase();
+        const nextVal = lines[i + 1] || "";
+        if (low === "ad spends" && summary.adSpends === 0 && /₹|\d/.test(nextVal)) {
+          summary.adSpends = parseCompactNumber(nextVal);
+        } else if (low === "roi" && summary.roi === 0 && /^\d/.test(nextVal)) {
+          summary.roi = parseCompactNumber(nextVal);
+        } else if (low === "views" && summary.views === 0 && /^\d/.test(nextVal)) {
+          summary.views = parseCompactNumber(nextVal);
+        } else if (low === "clicks" && summary.clicks === 0 && /^\d/.test(nextVal)) {
+          summary.clicks = parseCompactNumber(nextVal);
+        } else if (low === "ctr" && summary.ctr === 0 && /^\d/.test(nextVal)) {
+          summary.ctr = parseCompactNumber(nextVal.replace("%", ""));
+        } else if ((low.startsWith("total units") || low === "units sold") && summary.unitsSold === 0 && /^\d/.test(nextVal)) {
+          summary.unitsSold = parseCompactNumber(nextVal);
+        }
       }
-      if (campaigns.length > 0) break;
+
+      // 2) Strategy A: Campaign Manager div/text-line pattern (Live/Paused + PLA/PCA + CampaignID)
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const statusM = line.match(/^(Live|Paused|Completed|Ended|Draft)\s+(PLA|PCA|Display)?/i);
+        const idToken =
+          (i + 1 < lines.length && /^[A-Z0-9]{10,16}$/.test(lines[i + 1]) && lines[i + 1]) ||
+          (line.match(/\b([A-Z0-9]{10,16})\b/)?.[1] ?? "");
+
+        if (statusM && i > 0) {
+          const prevName = lines[i - 1];
+          if (/^(campaign name|date|budget|ad spends|actions)$/i.test(prevName) || prevName.length < 2) continue;
+          // Look ahead up to 10 short lines for budget & ad spend ₹ values
+          let budget = 0;
+          let spend = 0;
+          const rupees = [];
+          for (let j = 1; j <= 12 && i + j < lines.length; j++) {
+            const nxt = lines[i + j];
+            if (/^(Live|Paused|Completed|Ended|Draft)\s+(PLA|PCA)/i.test(nxt)) break;
+            const matches = nxt.match(/₹\s*[\d,]+(?:\.\d+)?/g);
+            if (matches) {
+              for (const mm of matches) rupees.push(parseCurrency(mm));
+            }
+          }
+          if (rupees.length >= 1) budget = rupees[0];
+          if (rupees.length >= 2) spend = rupees[1];
+
+          campaigns.push({
+            campaignName: prevName.slice(0, 60),
+            campaignId: idToken || null,
+            status: statusM[1],
+            reportType: (statusM[2] || "PLA").toUpperCase(),
+            skuCount: 1,
+            budget,
+            adSpend: spend,
+            adRevenue: 0,
+            roas: summary.roi || 0,
+            clicks: 0,
+            verdict: statusM[1].toLowerCase() === "paused" ? "monitor" : spend > 500 ? "optimize" : "scale",
+            verdictLabel: statusM[1],
+            reason: `${statusM[2] || "PLA"} • Budget ₹${Math.round(budget)}/day${idToken ? ` • ${idToken}` : ""}`,
+          });
+          if (campaigns.length >= 60) break;
+        }
+      }
+
+      // 3) Strategy B: Classic <table> fallback
+      if (campaigns.length === 0) {
+        const rows = Array.from(doc.querySelectorAll("table tbody tr, [role='row']"));
+        for (const tr of rows) {
+          const txt = (tr.textContent || "").replace(/\s+/g, " ").trim();
+          if (!txt || txt.length < 8) continue;
+          const curr = txt.match(/[+-]?\s*₹\s*[\d,]+(?:\.\d+)?/g) || [];
+          if (curr.length === 0) continue;
+          const nameCell = tr.querySelector("td, [role='cell']");
+          const name = (nameCell?.textContent || txt.slice(0, 32)).replace(/\s+/g, " ").trim();
+          if (/^(campaign|ad group|total|name|summary)$/i.test(name)) continue;
+          const spend = parseCurrency(curr[curr.length >= 2 ? 1 : 0]);
+          const revenue = curr.length >= 3 ? parseCurrency(curr[2]) : 0;
+          const roas = spend > 0 && revenue > 0 ? Number((revenue / spend).toFixed(2)) : 0;
+          campaigns.push({
+            campaignName: name.slice(0, 60),
+            reportType: "LIVE",
+            skuCount: 1,
+            adSpend: spend,
+            adRevenue: revenue,
+            roas,
+            clicks: 0,
+            verdict: roas >= 3 ? "scale" : roas >= 1.5 ? "optimize" : spend > 0 ? "stop" : "monitor",
+            verdictLabel: roas >= 3 ? "Scale" : roas >= 1.5 ? "Optimize" : spend > 0 ? "Stop" : "Monitor",
+            reason: `Live Seller Hub capture`,
+          });
+          if (campaigns.length >= 60) break;
+        }
+      }
+
+      if (campaigns.length > 0 || summary.adSpends > 0 || summary.walletBalance > 0) break;
     }
-    return { ok: campaigns.length > 0, count: campaigns.length, campaigns };
+
+    const ok = campaigns.length > 0 || summary.adSpends > 0 || summary.walletBalance > 0;
+    return {
+      ok,
+      count: campaigns.length,
+      summary,
+      campaigns,
+    };
+  }
+
+  function triggerRealClick(el) {
+    const opts = { bubbles: true, cancelable: true, view: window };
+    try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+    try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+    try { el.click(); } catch (_) {}
   }
 
   function navigateSidebar(targetLabel) {
@@ -387,17 +511,17 @@
     const candidates = all.filter((el) => {
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return false;
-      if (rect.left > 110 || rect.top < 60) return false;
+      if (rect.left > 115 || rect.top < 55) return false;
       const txt = (el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      return txt === want;
+      const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim().toLowerCase();
+      return txt === want || aria === want || (txt.startsWith(want) && txt.length <= want.length + 2);
     });
 
-    // Prefer the innermost matching element, then click it (or its interactive ancestor)
     candidates.sort((a, b) => a.children.length - b.children.length);
     if (candidates.length > 0) {
       const target = candidates[0];
       const clickable = target.closest("a, button, [role='menuitem'], [role='button'], li") || target;
-      clickable.click();
+      triggerRealClick(clickable);
       return { ok: true, navigatedTo: targetLabel };
     }
     return { ok: false, error: `Could not find "${targetLabel}" in Seller Hub sidebar.` };
