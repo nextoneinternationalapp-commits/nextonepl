@@ -437,8 +437,10 @@ async function init() {
         return;
       }
       chrome.tabs.sendMessage(tab.id, { type: "NAVIGATE_SIDEBAR", label }, (res) => {
-        if (chrome.runtime.lastError || !res?.ok) {
-          chrome.tabs.update(tab.id, { url: "https://seller.flipkart.com/index.html#dashboard/home-page" });
+        if (chrome.runtime.lastError) {
+          showCaptureMsg("Refresh the Seller Hub tab once after reloading the extension.", true);
+        } else if (!res?.ok) {
+          showCaptureMsg(res?.error || `Click "${label}" in Seller Hub left sidebar.`, true);
         }
       });
     });
@@ -499,7 +501,13 @@ async function init() {
       const qRes = await send({ type: "QUEUE_CAPTURED_MONTH", monthData: res.data });
       state.queue = qRes.queue || {};
       renderQueue();
-      showCaptureMsg(`Captured ${res.data.periodMonth} (${res.matchedFields} fields): Bank ${fmt(res.data.bankSettlement)}, Earnings ${fmt(res.data.netEarnings)}`);
+      // Immediately reflect captured live numbers in the top KPI strip!
+      $("kpi-sales").textContent = fmt(res.data.netSales);
+      $("kpi-bank").textContent = fmt(res.data.bankSettlement);
+      $("kpi-profit-label").textContent = `Live Net Earnings (${res.data.periodMonth})`;
+      $("kpi-profit").textContent = fmt(res.data.netEarnings);
+      $("cache-pill").textContent = "Captured Live";
+      showCaptureMsg(`Captured ${res.data.periodMonth} (${res.matchedFields} fields): Net Sales ${fmt(res.data.netSales)}, Bank ${fmt(res.data.bankSettlement)}, Earnings ${fmt(res.data.netEarnings)}`);
     });
   });
 
