@@ -41,6 +41,7 @@ interface SyncKey {
   tokenPrefix: string;
   scope: "read_and_submit" | "read_only";
   hideCostSheet: boolean;
+  portalDataApproved?: boolean;
   lastUsedAt: string | null;
   revokedAt: string | null;
   createdAt: string;
@@ -254,8 +255,8 @@ export default function SellerHubSyncPage() {
 
   const handleKeyAction = async (
     id: string,
-    action: "revoke" | "toggle_cost" | "set_scope",
-    extra?: { hideCostSheet?: boolean; scope?: "read_and_submit" | "read_only" }
+    action: "revoke" | "toggle_cost" | "set_scope" | "toggle_portal_approval",
+    extra?: { hideCostSheet?: boolean; portalDataApproved?: boolean; scope?: "read_and_submit" | "read_only" }
   ) => {
     if (!selectedAccountId) return;
     setBusyId(id);
@@ -745,7 +746,7 @@ export default function SellerHubSyncPage() {
                               {r.skuMatchPct !== null ? ` • ${r.skuMatchPct}% SKU` : ""}
                             </span>
                           </td>
-                          <td className="py-2.5 pr-3 text-slate-500">{r.submittedByLabel}</td>
+                        <td className="py-2.5 pr-3 text-slate-500">{r.submittedByLabel}</td>
                           <td className="py-2.5 text-right">
                             <a
                               href={`/api/seller-hub-sync/reports?accountId=${encodeURIComponent(selectedAccountId)}&downloadId=${encodeURIComponent(r.id)}`}
@@ -1103,6 +1104,7 @@ export default function SellerHubSyncPage() {
                     <th className="py-2 pr-3">Key Preview</th>
                     <th className="py-2 pr-3">Scope</th>
                     <th className="py-2 pr-3">COGS Visibility</th>
+                    <th className="py-2 pr-3">Portal Data Access</th>
                     <th className="py-2 pr-3">Last Used</th>
                     <th className="py-2 pr-3">Status</th>
                     <th className="py-2 text-right">Actions</th>
@@ -1148,6 +1150,28 @@ export default function SellerHubSyncPage() {
                             >
                               {k.hideCostSheet ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                               {k.hideCostSheet ? "Hidden" : "Full Visible"}
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {revoked ? (
+                            <span className="text-slate-400">—</span>
+                          ) : (
+                            <button
+                              onClick={() =>
+                                handleKeyAction(k.id, "toggle_portal_approval", {
+                                  portalDataApproved: !k.portalDataApproved,
+                                })
+                              }
+                              className={cn(
+                                "px-2.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 cursor-pointer transition",
+                                k.portalDataApproved
+                                  ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                                  : "bg-amber-100 text-amber-800 hover:bg-amber-200"
+                              )}
+                            >
+                              {k.portalDataApproved ? <CheckCircle2 className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+                              {k.portalDataApproved ? "Approved" : "Locked — Approve"}
                             </button>
                           )}
                         </td>

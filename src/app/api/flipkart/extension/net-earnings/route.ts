@@ -14,7 +14,19 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
 
-    const { accountId, accountName, hideCostSheet, scope, keyLabel } = auth.ctx;
+    const { accountId, accountName, hideCostSheet, scope, keyLabel, portalDataApproved, isExtension } = auth.ctx;
+
+    // Server-side Admin approval gate: extension cannot read Portal Verified data until approved
+    if (isExtension && !portalDataApproved) {
+      return NextResponse.json(
+        {
+          error: "Waiting for Admin approval. Ask your Admin to enable 'Approve Portal Data' for this key on /seller-hub-sync.",
+          code: "AWAITING_APPROVAL",
+          portalDataApproved: false,
+        },
+        { status: 403 }
+      );
+    }
     const month = searchParams.get("month") || "all";
     const dateMode = searchParams.get("dateMode") === "settlement" ? "settlement" : "order";
     const settledOnly = searchParams.get("settledOnly") === "true";

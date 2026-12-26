@@ -23,6 +23,7 @@ export async function GET(req: Request) {
         tokenPrefix: fkExtKeys.tokenPrefix,
         scope: fkExtKeys.scope,
         hideCostSheet: fkExtKeys.hideCostSheet,
+        portalDataApproved: fkExtKeys.portalDataApproved,
         lastUsedAt: fkExtKeys.lastUsedAt,
         revokedAt: fkExtKeys.revokedAt,
         createdAt: fkExtKeys.createdAt,
@@ -70,6 +71,7 @@ export async function POST(req: Request) {
       tokenPrefix,
       scope,
       hideCostSheet,
+      portalDataApproved: false,
       createdAt: new Date(),
     });
 
@@ -83,6 +85,7 @@ export async function POST(req: Request) {
         tokenPrefix,
         scope,
         hideCostSheet,
+        portalDataApproved: false,
         lastUsedAt: null,
         revokedAt: null,
         createdAt: new Date(),
@@ -102,8 +105,9 @@ export async function PATCH(req: Request) {
     const body = (await req.json()) as {
       id?: string;
       accountId?: string;
-      action?: "revoke" | "toggle_cost" | "set_scope";
+      action?: "revoke" | "toggle_cost" | "set_scope" | "toggle_portal_approval";
       hideCostSheet?: boolean;
+      portalDataApproved?: boolean;
       scope?: "read_and_submit" | "read_only";
     };
 
@@ -133,6 +137,14 @@ export async function PATCH(req: Request) {
       await db
         .update(fkExtKeys)
         .set({ scope: nextScope })
+        .where(and(eq(fkExtKeys.id, body.id), eq(fkExtKeys.accountId, body.accountId)));
+      return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === "toggle_portal_approval") {
+      await db
+        .update(fkExtKeys)
+        .set({ portalDataApproved: Boolean(body.portalDataApproved) })
         .where(and(eq(fkExtKeys.id, body.id), eq(fkExtKeys.accountId, body.accountId)));
       return NextResponse.json({ ok: true });
     }

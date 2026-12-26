@@ -81,21 +81,32 @@
       </div>
     </section>
 
+    <!-- PORTAL VERIFIED APPROVAL GATE (shown when key is not approved yet) -->
+    <section id="portal-locked-card" class="panel-card hidden" style="text-align:center;">
+      <div class="sync-title">🔒 Waiting for Admin Approval</div>
+      <p class="sync-sub">Your Admin must turn ON <strong>Portal Data Access → Approved</strong> for this sync key on <em>Nexton Portal → Seller Hub Sync</em> before <strong>P&amp;L SKUs</strong> and <strong>Ads</strong> data can be viewed here.</p>
+      <button id="btn-recheck-approval" class="btn-primary">Check Approval Status</button>
+    </section>
+
     <!-- TABS -->
-    <nav class="tabs four">
-      <button class="tab active" data-tab="skus">SKUs</button>
-      <button class="tab" data-tab="ads">Ads</button>
-      <button class="tab" data-tab="reports">Reports</button>
-      <button class="tab" data-tab="sync">Sync</button>
+    <nav class="tabs four" id="main-tabs">
+      <button class="tab active" data-tab="skus" id="tab-btn-skus">SKUs</button>
+      <button class="tab" data-tab="ads" id="tab-btn-ads">Ads</button>
+      <button class="tab" data-tab="reports" id="tab-btn-reports">Reports</button>
+      <button class="tab" data-tab="sync" id="tab-btn-sync">Sync</button>
     </nav>
 
     <!-- TAB: SKUS -->
     <section id="tab-skus" class="tab-panel">
       <div id="live-sku-bar" class="panel-card compact">
         <div class="row-between">
-          <span class="sync-sub"><strong>Live Mode:</strong> Uses Seller Hub SKUs + Portal Cost Sheet</span>
-          <button id="btn-capture-skus" class="text-btn">Capture SKUs</button>
+          <span class="sync-sub"><strong>Live SKUs:</strong> Upload Earnings Summary Excel to list all SKUs</span>
+          <label class="text-btn" style="cursor:pointer;">
+            <input id="sku-report-input" type="file" accept=".csv,.xlsx,.xls" hidden />
+            Upload Report
+          </label>
         </div>
+        <div id="sku-upload-msg" class="info-box hidden"></div>
       </div>
       <div class="search-row">
         <input id="sku-search" type="search" placeholder="Search SKU, FSN, product..." />

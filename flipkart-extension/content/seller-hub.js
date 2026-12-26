@@ -408,49 +408,117 @@
         }
       }
 
-      // 2) Strategy A: Campaign Manager div/text-line pattern (Live/Paused + PLA/PCA + CampaignID)
+      // 2) Strategy A: Multi-line Campaign Manager anchor parser
+      // Matches Flipkart's real layout where Name / Live / PLA / CampaignID sit on separate lines!
+      const seenIds = new Set();
+      const statusSet = new Set(["live", "paused", "completed", "ended", "draft", "scheduled", "inactive"]);
+      const formatSet = new Set(["pla", "pca", "display", "video", "cpm", "cpc"]);
+
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const statusM = line.match(/^(Live|Paused|Completed|Ended|Draft)\s+(PLA|PCA|Display)?/i);
-        const idToken =
-          (i + 1 < lines.length && /^[A-Z0-9]{10,16}$/.test(lines[i + 1]) && lines[i + 1]) ||
-          (line.match(/\b([A-Z0-9]{10,16})\b/)?.[1] ?? "");
+        const low = line.toLowerCase();
 
-        if (statusM && i > 0) {
-          const prevName = lines[i - 1];
-          if (/^(campaign name|date|budget|ad spends|actions)$/i.test(prevName) || prevName.length < 2) continue;
-          // Look ahead up to 10 short lines for budget & ad spend ₹ values
-          let budget = 0;
-          let spend = 0;
-          const rupees = [];
-          for (let j = 1; j <= 12 && i + j < lines.length; j++) {
-            const nxt = lines[i + j];
-            if (/^(Live|Paused|Completed|Ended|Draft)\s+(PLA|PCA)/i.test(nxt)) break;
-            const matches = nxt.match(/₹\s*[\d,]+(?:\.\d+)?/g);
-            if (matches) {
-              for (const mm of matches) rupees.push(parseCurrency(mm));
+        // Anchor 1: Standalone 10-16 char uppercase alphanumeric Campaign ID (e.g. 2N89D4MIJ5W5)
+        const idMatch = line.match(/\b([A-Z0-9]{10,16})\b/);
+        const hasLetters = idMatch && /[A-Z]/.test(idMatch[1]);
+        const hasDigits = idMatch && /\d/.test(idMatch[1]);
+        const isValidId = Boolean(hasLetters && hasDigits && !/^\d{2}[A-Z]{5}\d{4}/.test(idMatch[1]));
+
+        // Anchor 2: "Live PLA 2N89..." combined OR standalone "Live" followed by "PLA"
+        const combinedM = line.match(/^(Live|Paused|Completed|Ended|Draft|Scheduled|Inactive)\s+(PLA|PCA|Display)?/i);
+        const standaloneStatus = statusSet.has(low) && i + 1 < lines.length && formatSet.has(lines[i + 1].toLowerCase());
+
+        if (!isValidId && !combinedM && !standaloneStatus) continue;
+
+        let status = "Live";
+        let format = "PLA";
+        let campId = isValidId ? idMatch[1] : "";
+        let nameIdx = i - 1;
+
+        if (isValidId && !combinedM) {
+          // Walk back up to 3 lines for format, status, and name
+          for (let b = 1; b <= 3 && i - b >= 0; b++) {
+            const prev = lines[i - b];
+            const pl = prev.toLowerCase();
+            if (formatSet.has(pl)) { format = prev.toUpperCase(); nameIdx = i - b - 1; }
+            else if (statusSet.has(pl)) { status = prev; nameIdx = i - b - 1; }
+            else if (/^(live|paused|completed|ended|draft)\s+(pla|pca)/i.test(prev)) {
+              const pm = prev.match(/^(Live|Paused|Completed|Ended|Draft)\s+(PLA|PCA)/i);
+              if (pm) { status = pm[1]; format = pm[2].toUpperCase(); }
+              nameIdx = i - b - 1;
+              break;
             }
           }
-          if (rupees.length >= 1) budget = rupees[0];
-          if (rupees.length >= 2) spend = rupees[1];
-
-          campaigns.push({
-            campaignName: prevName.slice(0, 60),
-            campaignId: idToken || null,
-            status: statusM[1],
-            reportType: (statusM[2] || "PLA").toUpperCase(),
-            skuCount: 1,
-            budget,
-            adSpend: spend,
-            adRevenue: 0,
-            roas: summary.roi || 0,
-            clicks: 0,
-            verdict: statusM[1].toLowerCase() === "paused" ? "monitor" : spend > 500 ? "optimize" : "scale",
-            verdictLabel: statusM[1],
-            reason: `${statusM[2] || "PLA"} • Budget ₹${Math.round(budget)}/day${idToken ? ` • ${idToken}` : ""}`,
-          });
-          if (campaigns.length >= 60) break;
+        } else if (combinedM) {
+          status = combinedM[1];
+          format = (combinedM[2] || "PLA").toUpperCase();
+          if (!campId && i + 1 < lines.length && /^[A-Z0-9]{10,16}$/.test(lines[i + 1])) {
+            campId = lines[i + 1];
+          }
+        } else if (standaloneStatus) {
+          status = line;
+          format = lines[i + 1].toUpperCase();
+          if (i + 2 < lines.length && /^[A-Z0-9]{10,16}$/.test(lines[i + 2])) {
+            campId = lines[i + 2];
+          }
         }
+
+        const dedupeKey = campId || `${lines[nameIdx] || ""}_${i}`;
+        if (seenIds.has(dedupeKey)) continue;
+
+        let campName = (lines[nameIdx] || "").replace(/\s+/g, " ").trim();
+        if (!campName || campName.length < 2 || /^(campaign name|date|budget|ad spends|actions|remaining)$/i.test(campName)) {
+          campName = campId ? `Campaign ${campId}` : "";
+        }
+        if (!campName) continue;
+
+        // Walk forward up to 14 lines for Date, Budget, Spend, Remaining Budget
+        let budget = 0;
+        let spend = 0;
+        let dateInfo = "";
+        const rupeeVals = [];
+        for (let j = 1; j <= 14 && i + j < lines.length; j++) {
+          const nxt = lines[i + j];
+          if (j > 3 && /^[A-Z0-9]{10,16}$/.test(nxt) && /[A-Z]/.test(nxt) && /\d/.test(nxt)) break;
+          if (j > 2 && statusSet.has(nxt.toLowerCase())) break;
+          if (!dateInfo && /\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(nxt)) {
+            dateInfo = nxt.slice(0, 32);
+          }
+          const rm = nxt.match(/₹\s*[\d,]+(?:\.\d+)?/g);
+          if (rm && !nxt.startsWith("<")) {
+            for (const x of rm) rupeeVals.push(parseCurrency(x));
+          }
+        }
+        if (rupeeVals.length >= 1) budget = rupeeVals[0];
+        if (rupeeVals.length >= 2) spend = rupeeVals[1];
+
+        seenIds.add(dedupeKey);
+        const stLow = status.toLowerCase();
+        const verdict = stLow === "paused" || stLow === "ended" || stLow === "completed"
+          ? "monitor"
+          : spend > 1000
+          ? "optimize"
+          : spend > 0
+          ? "scale"
+          : "monitor";
+
+        campaigns.push({
+          campaignName: campName.slice(0, 64),
+          campaignId: campId || null,
+          status,
+          reportType: format,
+          skuCount: 1,
+          budget,
+          dateInfo,
+          adSpend: spend,
+          adRevenue: 0,
+          roas: summary.roi || 0,
+          clicks: 0,
+          verdict,
+          verdictLabel: status,
+          reason: `${format}${budget > 0 ? ` • Budget ₹${Math.round(budget)}/day` : ""}${dateInfo ? ` • ${dateInfo}` : ""}${campId ? ` • ${campId}` : ""}`,
+        });
+        if (campaigns.length >= 80) break;
       }
 
       // 3) Strategy B: Classic <table> fallback

@@ -577,6 +577,7 @@ export const fkExtKeys = sqliteTable(
     tokenPrefix: text("token_prefix").notNull(),
     scope: text("scope").notNull().default("read_and_submit"), // read_and_submit | read_only
     hideCostSheet: integer("hide_cost_sheet", { mode: "boolean" }).notNull().default(false),
+    portalDataApproved: integer("portal_data_approved", { mode: "boolean" }).notNull().default(false),
     lastUsedAt: integer("last_used_at", { mode: "timestamp" }),
     revokedAt: integer("revoked_at", { mode: "timestamp" }),
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),

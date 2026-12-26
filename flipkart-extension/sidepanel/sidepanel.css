@@ -151,6 +151,7 @@ input:focus, select:focus { outline: 2px solid #a78bfa; border-color: var(--viol
 
 .tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
 .tabs.four { grid-template-columns: repeat(4, 1fr); }
+.tabs.two { grid-template-columns: 1fr 1fr; }
 .tab {
   border: 1px solid var(--border);
   background: var(--card);

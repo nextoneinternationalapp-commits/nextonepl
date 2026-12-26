@@ -95,6 +95,7 @@ export interface AuthorizedFkContext {
   keyLabel: string;
   scope: "read_and_submit" | "read_only";
   hideCostSheet: boolean;
+  portalDataApproved: boolean;
   isExtension: boolean;
 }
 
@@ -125,6 +126,7 @@ export async function resolveAuthorizedFkAccount(
         keyLabel: "Portal Admin",
         scope: "read_and_submit",
         hideCostSheet: false,
+        portalDataApproved: true,
         isExtension: false,
       },
     };
@@ -169,6 +171,7 @@ export async function resolveAuthorizedFkAccount(
       keyLabel: keyRow.label,
       scope,
       hideCostSheet: Boolean(keyRow.hideCostSheet),
+      portalDataApproved: Boolean(keyRow.portalDataApproved),
       isExtension: true,
     },
   };

@@ -15,7 +15,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
 
-    const { accountId, accountName, keyLabel, scope, hideCostSheet, isExtension } = auth.ctx;
+    const { accountId, accountName, keyLabel, scope, hideCostSheet, portalDataApproved, isExtension } = auth.ctx;
 
     const raw = await fetchAccountRawData(accountId);
     const monthSet = new Set<string>();
@@ -53,6 +53,7 @@ export async function GET(req: Request) {
         label: keyLabel,
         scope,
         hideCostSheet,
+        portalDataApproved,
       },
       availableMonths,
       syncStats: {

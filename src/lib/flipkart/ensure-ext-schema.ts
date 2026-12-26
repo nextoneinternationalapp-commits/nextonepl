@@ -20,6 +20,7 @@ export async function ensureFkExtensionSchema(): Promise<void> {
       token_prefix TEXT NOT NULL,
       scope TEXT NOT NULL DEFAULT 'read_and_submit',
       hide_cost_sheet INTEGER NOT NULL DEFAULT 0,
+      portal_data_approved INTEGER NOT NULL DEFAULT 0,
       last_used_at INTEGER,
       revoked_at INTEGER,
       created_at INTEGER NOT NULL
@@ -27,6 +28,13 @@ export async function ensureFkExtensionSchema(): Promise<void> {
   `);
   await db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS uq_fk_ext_keys_hash ON fk_ext_keys (token_hash)`);
   await db.run(sql`CREATE INDEX IF NOT EXISTS idx_fk_ext_keys_account ON fk_ext_keys (account_id)`);
+
+  // Safe migration for existing Turso tables created before portal_data_approved
+  try {
+    await db.run(sql`ALTER TABLE fk_ext_keys ADD COLUMN portal_data_approved INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
 
   await db.run(sql`
     CREATE TABLE IF NOT EXISTS fk_earnings_submissions (

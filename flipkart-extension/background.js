@@ -57,7 +57,10 @@ async function apiFetch(path, options = {}, { etag = null } = {}) {
   }
 
   if (!res.ok) {
-    throw new Error(json.error || `HTTP ${res.status}`);
+    const err = new Error(json.error || `HTTP ${res.status}`);
+    if (json.code) err.code = json.code;
+    err.status = res.status;
+    throw err;
   }
   return { notModified: false, data: json, etag: res.headers.get("ETag") || null };
 }

@@ -15,6 +15,7 @@ const state = {
   liveAdsData: null,
   liveAdsRows: [],
   localReports: [],
+  portalDataApproved: false,
   identityBlocked: false,
 };
 
@@ -382,17 +383,55 @@ async function loadSyncStatus() {
   }
 }
 
+function updatePortalModeUi() {
+  const isPortal = state.mode === "portal";
+  const locked = isPortal && !state.portalDataApproved;
+  $("portal-locked-card").classList.toggle("hidden", !locked);
+  $("main-tabs").classList.toggle("two", isPortal);
+  $("tab-btn-skus").textContent = isPortal ? "P&L SKUs" : "SKUs";
+  $("tab-btn-reports").classList.toggle("hidden", isPortal);
+  $("tab-btn-sync").classList.toggle("hidden", isPortal);
+  $("live-sku-bar").classList.toggle("hidden", isPortal);
+  if (locked) {
+    ["skus", "ads", "reports", "sync"].forEach((k) => $(`tab-${k}`).classList.add("hidden"));
+  } else if (isPortal) {
+    $("tab-reports").classList.add("hidden");
+    $("tab-sync").classList.add("hidden");
+    const activeTab = document.querySelector(".tab.active")?.dataset?.tab || "skus";
+    const safeTab = activeTab === "ads" ? "ads" : "skus";
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x.dataset.tab === safeTab));
+    $("tab-skus").classList.toggle("hidden", safeTab !== "skus");
+    $("tab-ads").classList.toggle("hidden", safeTab !== "ads");
+  }
+}
+
 async function loadData(month = "all", force = false) {
   $("cache-pill").textContent = "Loading…";
   try {
+    const vRes = await send({ type: "SAVE_AND_VERIFY", portalUrl: $("portal-url").value.trim(), syncKey: (await send({ type: "GET_CONFIG" })).config.syncKey }).catch(() => null);
+    if (vRes?.data?.key) {
+      state.portalDataApproved = Boolean(vRes.data.key.portalDataApproved);
+    }
+    updatePortalModeUi();
+
     const [mRes, cRes] = await Promise.all([
-      send({ type: "FETCH_NET_EARNINGS", month, force }),
-      send({ type: "FETCH_COST_MAP", force }),
+      send({ type: "FETCH_NET_EARNINGS", month, force }).catch((err) => ({ blocked: true, err })),
+      send({ type: "FETCH_COST_MAP", force }).catch(() => ({ data: state.costMap })),
     ]);
-    state.metrics = mRes.data;
-    state.costMap = cRes.data || state.costMap;
-    $("cache-pill").textContent = mRes.fromCache ? "Cached (Fast)" : "Live";
-    populateMonths(mRes.data.availableMonths, month);
+
+    if (mRes?.blocked) {
+      state.portalDataApproved = false;
+      state.metrics = null;
+      updatePortalModeUi();
+      $("cache-pill").textContent = state.mode === "portal" ? "Locked" : "Live";
+    } else {
+      state.metrics = mRes.data;
+      state.portalDataApproved = true;
+      $("cache-pill").textContent = mRes.fromCache ? "Cached (Fast)" : "Live";
+      populateMonths(mRes.data.availableMonths, month);
+    }
+
+    state.costMap = cRes?.data || state.costMap;
     renderKpis();
     renderSkus();
     renderAds();
@@ -417,6 +456,7 @@ async function init() {
   state.liveSkuRows = config.liveSkuRows || [];
   state.liveAdsData = config.liveAdsData || null;
   state.liveAdsRows = config.liveAdsData?.campaigns || [];
+  state.portalDataApproved = Boolean(config.accountInfo?.key?.portalDataApproved);
   renderQueue();
   renderReports();
   if (config.lastIdentityCheck) renderIdentityBanner(config.lastIdentityCheck);
@@ -464,18 +504,23 @@ async function init() {
     state.mode = "live";
     $("mode-live").classList.add("active");
     $("mode-portal").classList.remove("active");
-    $("live-sku-bar").classList.remove("hidden");
+    updatePortalModeUi();
+    const activeTab = document.querySelector(".tab.active")?.dataset?.tab || "skus";
+    ["skus", "ads", "reports", "sync"].forEach((k) => $(`tab-${k}`).classList.toggle("hidden", activeTab !== k));
     renderKpis();
     renderSkus();
+    renderAds();
   });
   $("mode-portal").addEventListener("click", () => {
     state.mode = "portal";
     $("mode-portal").classList.add("active");
     $("mode-live").classList.remove("active");
-    $("live-sku-bar").classList.add("hidden");
+    updatePortalModeUi();
     renderKpis();
     renderSkus();
+    renderAds();
   });
+  $("btn-recheck-approval").addEventListener("click", () => loadData($("month-select").value, true));
 
   document.querySelectorAll(".tab").forEach((t) => {
     t.addEventListener("click", () => {
@@ -516,19 +561,37 @@ async function init() {
     renderReports();
   });
 
-  $("btn-capture-skus").addEventListener("click", async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || !String(tab.url || "").includes("seller.flipkart.com")) return;
-    chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_SKU_TABLE_DOM" }, async (res) => {
-      if (chrome.runtime.lastError || !res?.ok) {
-        $("sku-list").innerHTML = `<div class="error-box">No SKU table detected on this tab. Open Seller Hub → Earnings Summary → SKU tab (or Listings) and retry.</div>`;
-        return;
+  $("sku-report-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const msgEl = $("sku-upload-msg");
+    msgEl.className = "info-box";
+    msgEl.textContent = `Uploading ${file.name}…`;
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       }
-      state.liveSkuRows = res.skuRows || [];
-      await send({ type: "SAVE_LIVE_SKUS", skuRows: state.liveSkuRows });
-      renderKpis();
-      renderSkus();
-    });
+      const res = await send({
+        type: "REPORT_FILE_INTERCEPTED",
+        fileName: file.name,
+        mimeType: file.type || "application/octet-stream",
+        contentBase64: btoa(bin),
+        sizeBytes: buf.byteLength,
+      });
+      const cfg = await send({ type: "GET_CONFIG" });
+      state.localReports = cfg.config.pendingReportsLocal || [];
+      renderReports();
+      msgEl.textContent = res.item?.status === "sent"
+        ? `Sent "${file.name}" to Admin Review Queue (/extension-dashboard)!`
+        : `Added "${file.name}" — open Reports tab to send to Admin.`;
+    } catch (err) {
+      msgEl.className = "error-box";
+      msgEl.textContent = err.message;
+    }
+    e.target.value = "";
   });
 
   $("btn-capture-ads").addEventListener("click", async () => {
