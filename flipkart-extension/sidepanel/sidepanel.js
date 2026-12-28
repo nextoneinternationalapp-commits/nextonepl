@@ -17,6 +17,7 @@ const state = {
   adPageSize: 15,
   lastFilteredSkus: [],
   lastFilteredAds: [],
+  drawerSummaryText: "",
   queue: {},
   syncedMonths: {}, // { "YYYY-MM": latest row from /sync-status }
   liveAdsData: null,
@@ -40,6 +41,153 @@ function send(msg) {
       resolve(res);
     });
   });
+}
+
+function showSkeleton(show) {
+  $("skeleton-list").classList.toggle("hidden", !show);
+}
+
+function closeDrawer() {
+  $("drawer-backdrop").classList.add("hidden");
+  $("detail-drawer").classList.add("hidden");
+  $("detail-drawer").setAttribute("aria-hidden", "true");
+}
+
+function openSkuDrawer(r) {
+  const hasProfit = r.hasCost && r.netProfit !== null;
+  const netVal = hasProfit ? r.netProfit : r.preCogsEarning;
+  const deliv = Math.max(1, Number(r.deliveredQty || r.totalDispatched || 1));
+  const asp = (r.netSales || 0) / deliv;
+  const settleUnit = (r.bankSettlement || 0) / deliv;
+  const adsUnit = (r.adsCost || 0) / deliv;
+  const profitUnit = (netVal || 0) / deliv;
+  const retPct = Number(r.returnRatePct || 0);
+  const retBarCls = retPct > 30 ? "bad" : retPct > 18 ? "warn" : "good";
+
+  $("drawer-title").textContent = r.sku;
+  $("drawer-sub").textContent = `${r.fsn ? `FSN: ${r.fsn} • ` : ""}${r.productName || "Flipkart SKU"}`;
+
+  $("drawer-body").innerHTML = `
+    <div class="drawer-section">
+      <div class="drawer-section-title">Order &amp; Return Funnel</div>
+      <div class="funnel-grid">
+        <div class="funnel-cell"><span>Dispatched</span><b>${r.totalDispatched || 0}</b></div>
+        <div class="funnel-cell"><span>Delivered</span><b style="color:var(--pos)">${r.deliveredQty || 0}</b></div>
+        <div class="funnel-cell"><span>RTO / Ret</span><b style="color:var(--neg)">${(r.rtoQty || 0) + (r.returnQty || 0)}</b></div>
+        <div class="funnel-cell"><span>Cancelled</span><b>${r.cancelQty || 0}</b></div>
+      </div>
+      <div class="health-row" style="margin-top:7px;">
+        <span>Return Rate: <b>${retPct.toFixed(1)}%</b></span>
+        <div class="health-bar"><div class="health-fill ${retBarCls}" style="width:${Math.min(100, Math.round(retPct))}%"></div></div>
+        <span>Share: <b>${(r.shareOfEarningsPct || 0).toFixed(1)}%</b></span>
+      </div>
+    </div>
+
+    <div class="drawer-section">
+      <div class="drawer-section-title">Money Waterfall</div>
+      <div class="wf-row"><span>Gross Sales</span><b>${fmt(r.grossSales)}</b></div>
+      <div class="wf-row"><span>Returns &amp; Refunds</span><b style="color:var(--neg)">${fmt(-(Math.abs(r.returnSales || 0)))}</b></div>
+      <div class="wf-row"><span>Net Sales</span><b>${fmt(r.netSales)}</b></div>
+      <div class="wf-row"><span>Marketplace Fees</span><b style="color:var(--neg)">${fmt(-(Math.abs(r.mpFees || 0)))}</b></div>
+      <div class="wf-row"><span>Claim / SPF Payout</span><b style="color:var(--pos)">${fmt(r.claimPayment)}</b></div>
+      <div class="wf-row"><span>Bank Settlement</span><b>${fmt(r.bankSettlement)}</b></div>
+      <div class="wf-row"><span>Tax Credits (ITC/TCS/TDS)</span><b style="color:var(--pos)">+${fmt(r.taxCredits)}</b></div>
+      <div class="wf-row"><span>Ads Spend (TACoS ${(r.tacosPct || 0).toFixed(1)}%)</span><b class="amber">${fmt(-(Math.abs(r.adsCost || 0)))}</b></div>
+      <div class="wf-row"><span>COGS (Cost Sheet)</span><b>${hasProfit ? fmt(-(Math.abs(r.cogs || 0))) : "Needs Cost"}</b></div>
+      <div class="wf-row total">
+        <span>${hasProfit ? "Verified Net Profit" : "Actual Earning (Pre-COGS)"}</span>
+        <span style="color:${netVal >= 0 ? "var(--pos)" : "var(--neg)"}">${fmt(netVal)} (${(r.marginPct || 0).toFixed(1)}%)</span>
+      </div>
+    </div>
+
+    <div class="drawer-section">
+      <div class="drawer-section-title">Per-Delivered-Unit Economics</div>
+      <div class="funnel-grid">
+        <div class="funnel-cell"><span>Avg Price</span><b>${fmt(asp)}</b></div>
+        <div class="funnel-cell"><span>Settle/u</span><b>${fmt(settleUnit)}</b></div>
+        <div class="funnel-cell"><span>Ads/u</span><b class="amber">${fmt(adsUnit)}</b></div>
+        <div class="funnel-cell"><span>${hasProfit ? "Profit/u" : "PreCOGS/u"}</span><b style="color:${profitUnit >= 0 ? "var(--pos)" : "var(--neg)"}">${fmt(profitUnit)}</b></div>
+      </div>
+    </div>
+
+    <div class="drawer-section">
+      <div class="drawer-section-title">Ads &amp; Attribution Breakdown</div>
+      <div class="funnel-grid">
+        <div class="funnel-cell"><span>Views</span><b>${(r.adViews || 0).toLocaleString("en-IN")}</b></div>
+        <div class="funnel-cell"><span>Clicks</span><b>${(r.adClicks || 0).toLocaleString("en-IN")}</b></div>
+        <div class="funnel-cell"><span>Ad Units</span><b>${r.adUnits || 0}</b></div>
+        <div class="funnel-cell"><span>ROAS</span><b>${(r.roas || 0).toFixed(2)}x</b></div>
+      </div>
+      <div class="wf-row" style="margin-top:5px;">
+        <span>Paid vs. Organic Orders</span>
+        <b>${r.paidOrdersCount || 0} Paid / ${r.organicOrdersCount || 0} Organic</b>
+      </div>
+    </div>
+  `;
+
+  state.drawerSummaryText = [
+    `SKU: ${r.sku}${r.fsn ? ` (${r.fsn})` : ""}`,
+    `Delivered: ${r.deliveredQty || 0}/${r.totalDispatched || 0} (Return ${retPct.toFixed(1)}%)`,
+    `Net Sales: ${fmt(r.netSales)} | Bank: ${fmt(r.bankSettlement)} | Ads: ${fmt(r.adsCost)}`,
+    `${hasProfit ? "Net Profit" : "Pre-COGS Earning"}: ${fmt(netVal)} (${(r.marginPct || 0).toFixed(1)}%)`,
+  ].join("\n");
+
+  $("drawer-backdrop").classList.remove("hidden");
+  $("detail-drawer").classList.remove("hidden");
+  $("detail-drawer").setAttribute("aria-hidden", "false");
+}
+
+function openAdsDrawer(r) {
+  $("drawer-title").textContent = r.sku || r.campaignName || "Ad Item";
+  $("drawer-sub").textContent = r.productName || `${r.reportType || "PLA"} • ${r.skuCount || 1} SKU(s)`;
+  const roas = Number(r.directRoas ?? r.roas ?? 0);
+
+  $("drawer-body").innerHTML = `
+    <div class="drawer-section">
+      <div class="drawer-section-title">Decision &amp; Verdict</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
+        <span class="verdict ${r.verdict}">${r.verdictLabel || r.verdict}</span>
+        <b style="font-size:11px;">ROAS ${roas.toFixed(2)}x</b>
+      </div>
+      <div class="reason-text">${r.reason || "—"}</div>
+    </div>
+
+    <div class="drawer-section">
+      <div class="drawer-section-title">Spend &amp; Conversion Funnel</div>
+      <div class="funnel-grid">
+        <div class="funnel-cell"><span>Ad Spend</span><b class="amber">${fmt(r.adSpend)}</b></div>
+        <div class="funnel-cell"><span>Ad Rev</span><b>${fmt(r.adRevenue)}</b></div>
+        <div class="funnel-cell"><span>ACoS %</span><b>${(r.acosPct || 0).toFixed(1)}%</b></div>
+        <div class="funnel-cell"><span>TACoS %</span><b>${(r.tacosPct || 0).toFixed(1)}%</b></div>
+      </div>
+      <div class="funnel-grid" style="margin-top:6px;">
+        <div class="funnel-cell"><span>Views</span><b>${(r.views || 0).toLocaleString("en-IN")}</b></div>
+        <div class="funnel-cell"><span>Clicks</span><b>${(r.clicks || 0).toLocaleString("en-IN")}</b></div>
+        <div class="funnel-cell"><span>CTR %</span><b>${(r.ctrPct || 0).toFixed(2)}%</b></div>
+        <div class="funnel-cell"><span>CVR %</span><b>${(r.cvrPct || 0).toFixed(2)}%</b></div>
+      </div>
+    </div>
+
+    <div class="drawer-section">
+      <div class="drawer-section-title">Profitability Impact</div>
+      <div class="wf-row"><span>CPC (Cost/Click)</span><b>${fmt(r.cpc || 0)}</b></div>
+      <div class="wf-row"><span>Ad Units Sold</span><b>${r.adUnits || 0}</b></div>
+      <div class="wf-row"><span>Paid Orders</span><b>${r.paidOrdersCount || 0}</b></div>
+      <div class="wf-row"><span>Ad Input GST Credit</span><b style="color:var(--pos)">+${fmt(r.adGstCredit || 0)}</b></div>
+      ${r.skuNetSales !== undefined ? `<div class="wf-row"><span>SKU Net Sales</span><b>${fmt(r.skuNetSales)}</b></div>` : ""}
+      ${r.effectiveProfit !== undefined ? `<div class="wf-row total"><span>Effective Profit After Ads</span><b style="color:${r.effectiveProfit >= 0 ? "var(--pos)" : "var(--neg)"}">${fmt(r.effectiveProfit)}</b></div>` : ""}
+    </div>
+  `;
+
+  state.drawerSummaryText = [
+    `Ad: ${r.sku || r.campaignName}`,
+    `Verdict: ${r.verdictLabel || r.verdict} — ${r.reason || ""}`,
+    `Spend: ${fmt(r.adSpend)} | Revenue: ${fmt(r.adRevenue)} | ROAS: ${roas.toFixed(2)}x`,
+  ].join("\n");
+
+  $("drawer-backdrop").classList.remove("hidden");
+  $("detail-drawer").classList.remove("hidden");
+  $("detail-drawer").setAttribute("aria-hidden", "false");
 }
 
 function showView(name) {
@@ -278,7 +426,7 @@ function renderSkus() {
   const start = (state.skuPage - 1) * state.skuPageSize;
   const slice = filtered.slice(start, start + state.skuPageSize);
 
-  el.innerHTML = slice.map((r) => {
+  el.innerHTML = slice.map((r, idx) => {
     const hasProfit = r.hasCost && r.netProfit !== null;
     const pVal = hasProfit ? r.netProfit : r.preCogsEarning;
     const cls = pVal >= 0 ? "profit" : "loss";
@@ -295,23 +443,50 @@ function renderSkus() {
     const shareTxt = r.shareOfEarningsPct ? ` • ${r.shareOfEarningsPct.toFixed(1)}% share` : "";
     const tacosTxt = r.tacosPct ? ` (${r.tacosPct.toFixed(1)}%)` : "";
     const itcTxt = r.taxCredits ? ` +${fmt(r.taxCredits)}` : "";
+    const retPct = Number(r.returnRatePct || 0);
+    const barCls = retPct > 30 ? "bad" : retPct > 18 ? "warn" : "good";
     return `
       <div class="item-card ${cls}">
         <div class="item-head">
-          <div style="min-width:0">
+          <div style="min-width:0;flex:1">
             <div class="item-sku">${r.sku}</div>
             <div class="item-sub">${r.fsn ? `FSN: ${r.fsn}` : ""}${delivTxt ? ` • ${delivTxt}` : ""}${shareTxt}</div>
           </div>
-          <span class="pnl-pill ${pillCls}">${pillTxt}</span>
+          <div class="card-actions">
+            <span class="pnl-pill ${pillCls}">${pillTxt}</span>
+            <button class="copy-btn" data-copysku="${idx}" title="Copy SKU">📋</button>
+            <button class="eye-btn" data-eyesku="${idx}" title="View full SKU breakdown">👁</button>
+          </div>
         </div>
         <div class="metrics-mini">
           <div><span>Net Sales</span><b>${fmt(r.netSales)}</b></div>
           <div><span>Settle + ITC</span><b>${fmt(r.bankSettlement)}${itcTxt}</b></div>
           <div><span>Ads</span><b class="amber">${fmt(r.adsCost)}${tacosTxt}</b></div>
-          <div><span>Ret % / COGS</span><b>${(r.returnRatePct || 0).toFixed(0)}% / ${hasProfit ? fmt(r.cogs) : "Add"}</b></div>
+          <div><span>Ret % / COGS</span><b>${retPct.toFixed(0)}% / ${hasProfit ? fmt(r.cogs) : "Add"}</b></div>
+        </div>
+        <div class="health-row">
+          <span>Return Health</span>
+          <div class="health-bar"><div class="health-fill ${barCls}" style="width:${Math.min(100, Math.round(retPct))}%"></div></div>
+          <span>${retPct.toFixed(0)}%</span>
         </div>
       </div>`;
   }).join("");
+
+  el.querySelectorAll("[data-eyesku]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = slice[Number(btn.dataset.eyesku)];
+      if (row) openSkuDrawer(row);
+    });
+  });
+  el.querySelectorAll("[data-copysku]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = slice[Number(btn.dataset.copysku)];
+      if (!row) return;
+      navigator.clipboard.writeText(row.fsn ? `${row.sku} (${row.fsn})` : row.sku).catch(() => {});
+      btn.textContent = "✓";
+      setTimeout(() => { btn.textContent = "📋"; }, 1100);
+    });
+  });
 
   renderPager("sku-pagination", state.skuPage, filtered.length, state.skuPageSize, (p) => {
     state.skuPage = p;
@@ -358,14 +533,17 @@ function renderAds() {
   const start = (state.adPage - 1) * state.adPageSize;
   const slice = rows.slice(start, start + state.adPageSize);
 
-  el.innerHTML = slice.map((r) => `
+  el.innerHTML = slice.map((r, idx) => `
     <div class="item-card ${r.verdict === "stop" ? "loss" : r.verdict === "scale" ? "profit" : ""}">
       <div class="item-head">
-        <div style="min-width:0">
+        <div style="min-width:0;flex:1">
           <div class="item-sku">${r.sku || r.campaignName}</div>
           <div class="item-sub">${r.productName || `${r.reportType || "PLA"} • ${r.skuCount || 1} SKU(s)`}</div>
         </div>
-        <span class="verdict ${r.verdict}">${r.verdictLabel || r.verdict}</span>
+        <div class="card-actions">
+          <span class="verdict ${r.verdict}">${r.verdictLabel || r.verdict}</span>
+          <button class="eye-btn" data-eyead="${idx}" title="View full Ads breakdown">👁</button>
+        </div>
       </div>
       <div class="metrics-mini">
         <div><span>Spend</span><b class="amber">${fmt(r.adSpend)}</b></div>
@@ -375,6 +553,13 @@ function renderAds() {
       </div>
       <div class="reason-text">${r.reason || ""}</div>
     </div>`).join("");
+
+  el.querySelectorAll("[data-eyead]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = slice[Number(btn.dataset.eyead)];
+      if (row) openAdsDrawer(row);
+    });
+  });
 
   renderPager("ads-pagination", state.adPage, rows.length, state.adPageSize, (p) => {
     state.adPage = p;
@@ -495,6 +680,7 @@ function updatePortalModeUi() {
 
 async function loadData(month = "all", force = false) {
   $("cache-pill").textContent = "Loading…";
+  showSkeleton(true);
   try {
     const vRes = await send({ type: "SAVE_AND_VERIFY", portalUrl: $("portal-url").value.trim(), syncKey: (await send({ type: "GET_CONFIG" })).config.syncKey }).catch(() => null);
     if (vRes?.data?.key) {
@@ -526,6 +712,8 @@ async function loadData(month = "all", force = false) {
   } catch (err) {
     $("cache-pill").textContent = "Error";
     $("sku-list").innerHTML = `<div class="error-box">${err.message}</div>`;
+  } finally {
+    showSkeleton(false);
   }
 }
 
@@ -887,6 +1075,22 @@ async function init() {
   });
 
   $("btn-refresh-status").addEventListener("click", loadSyncStatus);
+
+  // Drawer Events
+  $("drawer-close").addEventListener("click", closeDrawer);
+  $("drawer-backdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDrawer();
+  });
+  $("drawer-copy").addEventListener("click", () => {
+    navigator.clipboard.writeText(state.drawerSummaryText || "").catch(() => {});
+    $("drawer-copy").textContent = "Copied ✓";
+    setTimeout(() => { $("drawer-copy").textContent = "Copy Summary"; }, 1200);
+  });
+  $("drawer-open-portal").addEventListener("click", () => {
+    const base = String($("portal-url").value || "http://localhost:3000").trim().replace(/\/+$/, "");
+    chrome.tabs.create({ url: `${base}/net-earnings` });
+  });
 }
 
 init();

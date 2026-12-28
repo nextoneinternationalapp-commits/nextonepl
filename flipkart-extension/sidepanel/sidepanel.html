@@ -35,51 +35,53 @@
 
   <!-- MAIN VIEW -->
   <div id="main-view" class="view hidden">
-    <header class="topbar">
-      <div class="acct-info">
-        <span id="acct-badge" class="acct-badge">STORE</span>
-        <span id="key-badge" class="scope-badge">Sync On</span>
-      </div>
-      <div class="topbar-actions">
-        <button id="btn-verify-store" class="icon-btn" title="Verify Seller Hub Store">🛡</button>
-        <button id="btn-refresh" class="icon-btn" title="Refresh data">↻</button>
-        <button id="btn-disconnect" class="icon-btn danger" title="Disconnect key">⎋</button>
-      </div>
-    </header>
+    <div class="sticky-top">
+      <header class="topbar">
+        <div class="acct-info">
+          <span id="acct-badge" class="acct-badge">STORE</span>
+          <span id="key-badge" class="scope-badge">Sync On</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-verify-store" class="icon-btn" title="Verify Seller Hub Store">🛡</button>
+          <button id="btn-refresh" class="icon-btn" title="Refresh data">↻</button>
+          <button id="btn-disconnect" class="icon-btn danger" title="Disconnect key">⎋</button>
+        </div>
+      </header>
 
-    <!-- IDENTITY SAFETY LOCK BANNER -->
-    <div id="identity-banner" class="identity-banner unbound hidden"></div>
+      <!-- IDENTITY SAFETY LOCK BANNER -->
+      <div id="identity-banner" class="identity-banner unbound hidden"></div>
 
-    <!-- MODE TOGGLE -->
-    <div class="mode-toggle">
-      <button id="mode-live" class="mode-btn active">Live Seller Hub</button>
-      <button id="mode-portal" class="mode-btn">Portal Verified</button>
+      <!-- MODE TOGGLE -->
+      <div class="mode-toggle">
+        <button id="mode-live" class="mode-btn active">Live Seller Hub</button>
+        <button id="mode-portal" class="mode-btn">Portal Verified</button>
+      </div>
+
+      <div class="controls-row">
+        <select id="month-select"></select>
+        <span id="cache-pill" class="cache-pill">Live</span>
+      </div>
+
+      <!-- KPI STRIP -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Net Sales</span>
+          <strong id="kpi-sales">₹0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Bank Cash</span>
+          <strong id="kpi-bank">₹0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Ads Spend</span>
+          <strong id="kpi-ads" class="amber">₹0</strong>
+        </div>
+        <div class="kpi-card accent">
+          <span id="kpi-profit-label" class="kpi-label">Net Profit</span>
+          <strong id="kpi-profit">₹0</strong>
+        </div>
+      </section>
     </div>
-
-    <div class="controls-row">
-      <select id="month-select"></select>
-      <span id="cache-pill" class="cache-pill">Live</span>
-    </div>
-
-    <!-- KPI STRIP -->
-    <section class="kpi-grid">
-      <div class="kpi-card">
-        <span class="kpi-label">Net Sales</span>
-        <strong id="kpi-sales">₹0</strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Bank Cash</span>
-        <strong id="kpi-bank">₹0</strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Ads Spend</span>
-        <strong id="kpi-ads" class="amber">₹0</strong>
-      </div>
-      <div class="kpi-card accent">
-        <span id="kpi-profit-label" class="kpi-label">Net Profit</span>
-        <strong id="kpi-profit">₹0</strong>
-      </div>
-    </section>
 
     <!-- PORTAL VERIFIED APPROVAL GATE (shown when key is not approved yet) -->
     <section id="portal-locked-card" class="panel-card hidden" style="text-align:center;">
@@ -98,6 +100,14 @@
 
     <!-- COST SHEET ACCURACY NOTICE (shown in Portal Verified when SKUs lack cost) -->
     <div id="cost-notice" class="cost-notice hidden"></div>
+
+    <!-- SKELETON LOADER -->
+    <div id="skeleton-list" class="skeleton-list hidden">
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+    </div>
 
     <!-- TAB: SKUS -->
     <section id="tab-skus" class="tab-panel">
@@ -242,6 +252,23 @@
       </div>
     </section>
   </div>
+
+  <!-- DETAIL DRAWER (EYE VIEW) -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="detail-drawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-header">
+      <div style="min-width:0">
+        <div id="drawer-title" class="drawer-title">Details</div>
+        <div id="drawer-sub" class="drawer-sub"></div>
+      </div>
+      <button id="drawer-close" class="icon-btn" title="Close">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+    <div class="drawer-footer">
+      <button id="drawer-copy" class="btn-secondary">Copy Summary</button>
+      <button id="drawer-open-portal" class="btn-primary">Open in Portal ↗</button>
+    </div>
+  </aside>
 
   <script src="sidepanel.js"></script>
 </body>
