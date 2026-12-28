@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import { fkExtKeys } from "@/db/schema";
 import { ensureFkExtensionSchema } from "@/lib/flipkart/ensure-ext-schema";
@@ -15,6 +15,11 @@ export async function GET(req: Request) {
     }
 
     const db = getDb();
+    // Auto-clean any legacy soft-revoked rows so UI and DB stay clean
+    await db
+      .delete(fkExtKeys)
+      .where(and(eq(fkExtKeys.accountId, accountId), isNotNull(fkExtKeys.revokedAt)));
+
     const keys = await db
       .select({
         id: fkExtKeys.id,
@@ -118,10 +123,9 @@ export async function PATCH(req: Request) {
     const db = getDb();
     if (body.action === "revoke") {
       await db
-        .update(fkExtKeys)
-        .set({ revokedAt: new Date() })
+        .delete(fkExtKeys)
         .where(and(eq(fkExtKeys.id, body.id), eq(fkExtKeys.accountId, body.accountId)));
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({ ok: true, deleted: true });
     }
 
     if (body.action === "toggle_cost") {

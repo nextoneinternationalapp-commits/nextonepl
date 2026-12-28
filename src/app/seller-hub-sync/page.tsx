@@ -259,6 +259,9 @@ export default function SellerHubSyncPage() {
     extra?: { hideCostSheet?: boolean; portalDataApproved?: boolean; scope?: "read_and_submit" | "read_only" }
   ) => {
     if (!selectedAccountId) return;
+    if (action === "revoke") {
+      setKeys((prev) => prev.filter((k) => k.id !== id));
+    }
     setBusyId(id);
     try {
       await fetch("/api/seller-hub-sync/keys", {
