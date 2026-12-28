@@ -150,7 +150,6 @@ function updateLockStatus() {
 async function detectActiveTab() {
   const tab = await getActiveTab();
   if (!isAmazonSellerTab(tab)) {
-    // Keep last detected Seller Central context so switching to Portal tab doesn't erase it
     const saved = await chrome.storage.local.get({ lastSellerContext: null });
     detectedContext = saved.lastSellerContext || null;
     updateLockStatus();
@@ -222,6 +221,23 @@ async function verifyConnection() {
 }
 
 const fmt = (n) => `${n < 0 ? "-" : ""}₹${Math.abs(Math.round(n || 0)).toLocaleString("en-IN")}`;
+
+function renderChecklist(checklist) {
+  if (!checklist) return;
+  const labels = {
+    catalog: "Catalog",
+    settlement: "Settlement V2",
+    orders: "Orders",
+    returns: "Returns",
+    ads: "Ads",
+  };
+  document.querySelectorAll("#syncChecklistRow .chk-pill").forEach((el) => {
+    const key = el.dataset.chk;
+    const ok = Boolean(checklist[key]);
+    el.classList.toggle("ok", ok);
+    el.textContent = `${ok ? "✓" : "○"} ${labels[key] || key}`;
+  });
+}
 
 function renderSkuList() {
   const box = $("skuList");
@@ -296,7 +312,7 @@ function renderAdsList() {
   });
 
   if (filtered.length === 0) {
-    box.innerHTML = `<div class="muted">No Ads data synced yet. Open Amazon Ads Console → Reports → Export Sponsored Products Advertised Product CSV (Auto-Capture picks it up!).</div>`;
+    box.innerHTML = `<div class="muted">No Ads data synced yet. Open Amazon Ads Console → Export Sponsored Products Advertised Product CSV (Auto-Capture picks it up!).</div>`;
     return;
   }
 
@@ -305,16 +321,20 @@ function renderAdsList() {
     .map((x) => {
       const title = adsMode === "sku" ? x.sku : x.campaignName;
       const acosStr = x.acos !== null ? `${x.acos}% ACOS` : "No sales";
+      const vCls = x.verdict === "scale" ? "pill-good" : x.verdict === "stop" ? "pill-bad" : x.verdict === "optimize" ? "pill-warn" : "pill-muted";
       return `
         <div class="sku-row">
           <div class="sku-row-top">
             <span>${title}</span>
+            <span class="pill ${vCls}">${x.verdictLabel || x.verdict || "Monitor"}</span>
+          </div>
+          <div class="sku-row-sub">
             <span class="neg">Spend ${fmt(x.adSpend)}</span>
+            <span>Sales ${fmt(x.adSales)} • ${acosStr}</span>
           </div>
           <div class="sku-metrics-line">
-            <span>Sales ${fmt(x.adSales)}</span>
-            <span>${acosStr}</span>
-            <span class="pos">${x.roas.toFixed(2)}x ROAS</span>
+            <span class="pos">${Number(x.roas || 0).toFixed(2)}x ROAS</span>
+            <span>${x.tacos !== undefined ? `${x.tacos}% TACOS` : ""}</span>
             <span>${x.orders} ord / ${x.clicks} clk</span>
           </div>
         </div>
@@ -337,6 +357,18 @@ async function loadMetrics() {
     return;
   }
   cachedMetrics = res.data.metrics || [];
+  renderChecklist(res.data.syncChecklist);
+
+  const ps = res.data.profitStatus;
+  const tp = $("profitTruthPill");
+  if (ps) {
+    tp.classList.remove("hidden", "verified", "partial", "pending");
+    tp.classList.add(ps.level || "pending");
+    tp.textContent = `Truth Status: ${ps.label}`;
+  } else {
+    tp.classList.add("hidden");
+  }
+
   const counts = res.data.counts || {};
   $("cntProfit").textContent = counts.profitableCount ?? 0;
   $("cntLoss").textContent = counts.lossCount ?? 0;
@@ -367,7 +399,7 @@ async function loadAdsMetrics() {
   const s = cachedAds.summary || {};
   $("adsSpendVal").textContent = fmt(s.totalSpend || 0);
   $("adsSalesVal").textContent = fmt(s.totalSales || 0);
-  $("adsAcosVal").textContent = `${Number(s.acos || 0).toFixed(1)}%`;
+  $("adsAcosVal").textContent = `${Number(s.acos || 0).toFixed(1)}% / ${Number(s.tacos || 0).toFixed(1)}%`;
   $("adsRoasVal").textContent = `${Number(s.roas || 0).toFixed(2)}x`;
   renderAdsList();
 }
@@ -394,7 +426,6 @@ async function fetchAndIngestOneLink(tabId, link, accountId) {
   return true;
 }
 
-// Navigation & UI events
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTabUi(btn.dataset.tab));
 });
@@ -630,7 +661,6 @@ $("refreshAdsBtn").addEventListener("click", loadAdsMetrics);
 $("skuSearch").addEventListener("input", renderSkuList);
 $("adsSearch").addEventListener("input", renderAdsList);
 
-// Listen for background auto-captured downloads
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === "AUTO_SYNC_EVENT" && msg.payload) {
     const p = msg.payload;

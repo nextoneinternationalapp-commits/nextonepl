@@ -1,5 +1,5 @@
 // Content Script running on sellercentral.amazon.in & advertising.amazon.in
-// 1) Reliably detects logged-in Seller ID / Merchant Token & Store Name
+// 1) Reliably detects logged-in Seller ID / Merchant Token & Store Name (DOM + MAIN-world API sniffer)
 // 2) Extracts Manage Inventory SKUs + ASINs across ALL pages + Real Flat File V2 links
 // 3) Forwards client-side Blob CSV exports to background.js
 // 4) Injects live Nexton P&L Profit & Break-Even badges + price guardrails
@@ -11,6 +11,7 @@
   const HOST = location.hostname;
   let metricsBySku = new Map();
   let metricsByAsin = new Map();
+  const capturedInventoryBySku = new Map();
   let portalBaseUrl = "";
   let overlayEnabled = true;
 
@@ -179,8 +180,12 @@
   }
 
   function scrapeCurrentInventoryPage() {
-    const items = [];
-    const seen = new Set();
+    const bySku = new Map();
+
+    // Include any API-captured Manage Inventory items first (contains exact ASIN & fulfilment)
+    for (const [k, v] of capturedInventoryBySku.entries()) {
+      bySku.set(k, { ...v });
+    }
 
     const rowSelectors = [
       "tr[data-sku]",
@@ -193,6 +198,7 @@
 
     for (const sel of rowSelectors) {
       const nodes = document.querySelectorAll(sel);
+      let foundInSelector = 0;
       for (const node of nodes) {
         const text = (node.textContent || "").replace(/\s+/g, " ").trim();
         if (!text || text.length < 6) continue;
@@ -208,35 +214,42 @@
           const skuMatch = text.match(/(?:SKU|Seller SKU)[:\s]+([A-Za-z0-9._\-\/]+)/i);
           if (skuMatch) sku = skuMatch[1];
         }
-        if (!sku || seen.has(sku.toLowerCase())) continue;
-        if (/^(sku|seller sku|msku)$/i.test(sku)) continue;
+        if (!sku || /^(sku|seller sku|msku)$/i.test(sku)) continue;
 
-        seen.add(sku.toLowerCase());
+        foundInSelector++;
+        const k = sku.toLowerCase();
+        const prev = bySku.get(k);
+
         const titleEl = node.querySelector('a[href*="/dp/"], a[href*="product"], .mt-title, [data-column="title"], [class*="title" i]');
-        const productName = titleEl ? (titleEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140) : null;
+        const productName = prev?.productName || (titleEl ? (titleEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140) : null);
 
         const isFba = /\b(FBA|Amazon|AFN)\b/i.test(text);
-        const fulfilmentType = isFba ? "FBA" : /\bEasy\s*Ship\b/i.test(text) ? "Easy Ship" : "Self-ship";
+        const fulfilmentType = prev?.fulfilmentType || (isFba ? "FBA" : /\bEasy\s*Ship\b/i.test(text) ? "Easy Ship" : "Self-ship");
 
-        let availableQty = 0;
+        let availableQty = prev?.availableQty ?? 0;
         const qtyInput = node.querySelector('input[aria-label*="quantity" i], input[name*="quantity" i], [data-column="quantity"]');
         if (qtyInput) {
-          availableQty = parseInt((qtyInput.value ?? qtyInput.textContent ?? "0").replace(/[^\d]/g, ""), 10) || 0;
-        } else {
-          const qtyMatch = text.match(/Available[:\s]*(\d+)/i);
-          if (qtyMatch) availableQty = parseInt(qtyMatch[1], 10) || 0;
+          availableQty = parseInt((qtyInput.value ?? qtyInput.textContent ?? "0").replace(/[^\d]/g, ""), 10) || availableQty;
         }
 
-        let price = 0;
+        let price = prev?.price ?? 0;
         const priceMatch = text.match(/₹\s*([\d,]+(?:\.\d{1,2})?)/);
-        if (priceMatch) price = parseFloat(priceMatch[1].replace(/,/g, "")) || 0;
+        if (priceMatch) price = parseFloat(priceMatch[1].replace(/,/g, "")) || price;
 
-        items.push({ sku, asin, fnsku: null, productName, fulfilmentType, availableQty, price });
+        bySku.set(k, {
+          sku,
+          asin: prev?.asin || asin || null,
+          fnsku: prev?.fnsku || null,
+          productName,
+          fulfilmentType,
+          availableQty,
+          price,
+        });
       }
-      if (items.length > 0) break;
+      if (foundInSelector > 0) break;
     }
 
-    return items;
+    return Array.from(bySku.values());
   }
 
   function findNextInventoryButton() {
@@ -287,7 +300,6 @@
     return { items: Array.from(allMap.values()), pagesVisited };
   }
 
-  // Only detect REAL report download links/buttons inside tables/main content (never header/nav menu links!)
   function scanReportLinks() {
     const links = [];
     const seen = new Set();
@@ -295,7 +307,6 @@
     const candidates = root.querySelectorAll("a[href], button[data-url], [data-download-url]");
 
     for (const el of candidates) {
-      // Skip navigation bars/menus
       if (el.closest("nav, header, #sc-nav-container, .sc-nav, [role='navigation'], [role='menu']")) continue;
 
       const href = el.getAttribute("href") || el.getAttribute("data-url") || el.getAttribute("data-download-url") || "";
@@ -306,7 +317,6 @@
       const lowerUrl = fullUrl.toLowerCase();
       const lowerLabel = label.toLowerCase();
 
-      // Skip XML & Seller Central HTML navigation pages
       if (lowerUrl.includes("xml") && !lowerUrl.includes("flat")) continue;
       if (
         !lowerUrl.includes("download") &&
@@ -463,18 +473,27 @@
     );
   }
 
-  // Forward Blob CSV exports captured by download-hook.js
   window.addEventListener("message", async (event) => {
-    if (event.source !== window || event.data?.source !== "NEXTON_AMZ_BLOB") return;
-    const cfg = await chrome.storage.local.get({ autoInterceptDownloads: true });
-    if (cfg.autoInterceptDownloads === false) return;
-    const ctx = await detectSellerContext(false);
-    chrome.runtime.sendMessage({
-      type: "AUTO_CAPTURE_TEXT",
-      fileName: event.data.fileName || "amazon_export.csv",
-      text: event.data.text || "",
-      sellerId: ctx.sellerId || null,
-    });
+    if (event.source !== window || !event.data?.source) return;
+    if (event.data.source === "NEXTON_AMZ_MERCHANT" && event.data.sellerId) {
+      try {
+        sessionStorage.setItem("nx_detected_seller_id", event.data.sellerId);
+      } catch {}
+    } else if (event.data.source === "NEXTON_AMZ_INVENTORY_JSON" && Array.isArray(event.data.items)) {
+      for (const item of event.data.items) {
+        if (item.sku) capturedInventoryBySku.set(item.sku.toLowerCase(), item);
+      }
+    } else if (event.data.source === "NEXTON_AMZ_BLOB") {
+      const cfg = await chrome.storage.local.get({ autoInterceptDownloads: true });
+      if (cfg.autoInterceptDownloads === false) return;
+      const ctx = await detectSellerContext(false);
+      chrome.runtime.sendMessage({
+        type: "AUTO_CAPTURE_TEXT",
+        fileName: event.data.fileName || "amazon_export.csv",
+        text: event.data.text || "",
+        sellerId: ctx.sellerId || null,
+      });
+    }
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

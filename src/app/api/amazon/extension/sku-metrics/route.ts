@@ -76,6 +76,8 @@ export async function GET(req: Request) {
       account: acc ? { id: acc.id, name: acc.name, sellerId: acc.sellerId, lastSyncedAt: acc.lastSyncedAt } : null,
       month,
       availableMonths: pnl.availableMonths,
+      profitStatus: pnl.profitStatus,
+      syncChecklist: pnl.syncChecklist,
       counts: { profitableCount, lossCount, missingCostCount, totalSkus: metrics.length },
       summary: pnl.summary,
       metrics,

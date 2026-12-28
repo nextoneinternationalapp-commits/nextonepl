@@ -40,7 +40,7 @@ const AMZ_NAV_ITEMS = [
   { href: "/amazon/pnl", label: "P&L Analytics", icon: TrendingUp },
   { href: "/amazon/cost-sheet", label: "Cost Sheet", icon: TableProperties },
   { href: "/amazon/simulator", label: "Price Simulator", icon: Calculator },
-  { href: "/amazon/stuck", label: "Stuck & Warehouse", icon: AlertCircle },
+  { href: "/amazon/action-required", label: "Action Required", icon: AlertCircle },
   { href: "/amazon/unmapped", label: "Unmapped & Audit", icon: AlertCircle },
 ];
 

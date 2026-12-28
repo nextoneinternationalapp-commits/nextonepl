@@ -33,16 +33,24 @@
     <section id="tab-sync" class="tab-panel active">
       <div id="syncLockBanner" class="alert hidden"></div>
 
+      <!-- 5-Report Sync Checklist -->
       <div class="card">
         <div class="card-head">
-          <h2>Auto-Capture Amazon Downloads</h2>
-          <label class="switch">
+          <h2>5-Report Sync Checklist</h2>
+          <label class="switch" title="Auto-capture downloads">
             <input id="autoInterceptToggle" type="checkbox" checked />
-            <span>Auto</span>
+            <span>Auto-Capture</span>
           </label>
         </div>
+        <div id="syncChecklistRow" class="checklist-row">
+          <span class="chk-pill" data-chk="catalog">○ Catalog</span>
+          <span class="chk-pill" data-chk="settlement">○ Settlement V2</span>
+          <span class="chk-pill" data-chk="orders">○ Orders</span>
+          <span class="chk-pill" data-chk="returns">○ Returns</span>
+          <span class="chk-pill" data-chk="ads">○ Ads</span>
+        </div>
         <p class="muted">
-          Click <b>Download</b> on any Amazon report (Settlement V2, Orders, Returns, Business Reports, Ads) — Nexton intercepts the file and uploads it to Vercel automatically.
+          Click <b>Download</b> on any Amazon report — Nexton intercepts the file and uploads it to Vercel automatically.
         </p>
       </div>
 
@@ -96,7 +104,7 @@
     <section id="tab-profit" class="tab-panel">
       <div class="card">
         <div class="card-head">
-          <h2>SKU-Wise Profit &amp; Loss</h2>
+          <h2>SKU-Wise Profit &amp; Truth Status</h2>
           <div class="row-actions">
             <label class="switch" title="Show profit badges on Seller Central">
               <input id="overlayToggle" type="checkbox" checked />
@@ -105,6 +113,7 @@
             <button id="refreshMetricsBtn" class="btn-secondary btn-sm">Refresh</button>
           </div>
         </div>
+        <div id="profitTruthPill" class="truth-pill hidden"></div>
         <div id="profitCounts" class="counts-grid">
           <div class="count-box good"><b id="cntProfit">0</b><span>Profitable</span></div>
           <div class="count-box bad"><b id="cntLoss">0</b><span>Loss-Making</span></div>
@@ -135,13 +144,13 @@
     <section id="tab-ads" class="tab-panel">
       <div class="card">
         <div class="card-head">
-          <h2>Amazon Ads Performance</h2>
+          <h2>Amazon Ads &amp; Verdicts</h2>
           <button id="refreshAdsBtn" class="btn-secondary btn-sm">Refresh</button>
         </div>
         <div class="ads-kpi-grid">
           <div class="ads-kpi"><span>Ad Spend</span><b id="adsSpendVal" class="neg">₹0</b></div>
           <div class="ads-kpi"><span>Ad Sales</span><b id="adsSalesVal">₹0</b></div>
-          <div class="ads-kpi"><span>ACOS %</span><b id="adsAcosVal">0%</b></div>
+          <div class="ads-kpi"><span>ACOS / TACOS</span><b id="adsAcosVal">0% / 0%</b></div>
           <div class="ads-kpi"><span>ROAS</span><b id="adsRoasVal" class="pos">0.00x</b></div>
         </div>
         <div class="row-actions">
@@ -157,7 +166,7 @@
         </div>
         <input id="adsSearch" type="search" placeholder="Search SKU or campaign..." />
         <div id="adsList" class="sku-list">
-          <div class="muted">No Ads data synced yet. Export Sponsored Products Advertised Product CSV in Ads Console (Auto-Capture picks it up automatically).</div>
+          <div class="muted">No Ads data synced yet. Export Sponsored Products Advertised Product CSV in Ads Console.</div>
         </div>
       </div>
     </section>
@@ -204,15 +213,6 @@
         <button id="bindSellerBtn" class="btn-secondary full hidden">
           Bind Detected Seller ID to This Store
         </button>
-      </div>
-
-      <div class="card">
-        <h2>How Account Safety Works</h2>
-        <p class="muted">
-          1. Keep your Portal URL &amp; Workspace Key saved here.<br/>
-          2. Open Seller Central once to detect your Store / Seller ID.<br/>
-          3. Bind it to your Amazon store so data never mixes across accounts.
-        </p>
       </div>
     </section>
   </main>
