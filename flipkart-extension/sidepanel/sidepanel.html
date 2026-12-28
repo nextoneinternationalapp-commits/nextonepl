@@ -96,6 +96,9 @@
       <button class="tab" data-tab="sync" id="tab-btn-sync">Sync</button>
     </nav>
 
+    <!-- COST SHEET ACCURACY NOTICE (shown in Portal Verified when SKUs lack cost) -->
+    <div id="cost-notice" class="cost-notice hidden"></div>
+
     <!-- TAB: SKUS -->
     <section id="tab-skus" class="tab-panel">
       <div id="live-sku-bar" class="panel-card compact">
@@ -111,37 +114,52 @@
       <div class="search-row">
         <input id="sku-search" type="search" placeholder="Search SKU, FSN, product..." />
         <select id="sku-sort">
+          <option value="profit">Highest Earning</option>
           <option value="loss">Biggest Loss</option>
-          <option value="profit">Highest Profit</option>
+          <option value="sales">Highest Sales</option>
           <option value="ads">Highest Ads</option>
           <option value="return">Highest Return %</option>
-          <option value="sales">Highest Sales</option>
         </select>
       </div>
-      <div class="chip-row" id="sku-chips">
-        <button class="chip active" data-filter="all">All</button>
-        <button class="chip profit" data-filter="profit">Profit</button>
-        <button class="chip loss" data-filter="loss">Loss</button>
-        <button class="chip" data-filter="missing">Needs Cost</button>
-        <button class="chip" data-filter="return">Ret &gt;30%</button>
+      <div class="row-between">
+        <div class="chip-row" id="sku-chips">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip profit" data-filter="profit">Profit</button>
+          <button class="chip loss" data-filter="loss">Loss</button>
+          <button class="chip" data-filter="missing">Needs Cost</button>
+          <button class="chip" data-filter="return">Ret &gt;30%</button>
+        </div>
+        <button id="btn-export-skus" class="text-btn" title="Export full filtered SKUs to CSV">CSV ↓</button>
       </div>
       <div id="sku-list" class="list-container"></div>
+      <div id="sku-pagination" class="pager hidden"></div>
     </section>
 
     <!-- TAB: ADS -->
     <section id="tab-ads" class="tab-panel hidden">
-      <div class="panel-card compact">
+      <div class="panel-card compact" id="live-ads-bar">
         <div class="row-between">
           <span class="sync-sub"><strong>Live Ads:</strong> Open Campaign Manager &amp; capture</span>
           <button id="btn-capture-ads" class="text-btn">Capture Ads</button>
         </div>
         <div id="ads-summary-strip" class="ads-strip hidden"></div>
       </div>
-      <div class="chip-row">
-        <button class="chip active" data-adview="sku">By SKU</button>
-        <button class="chip" data-adview="campaign">By Campaign</button>
+      <div class="row-between">
+        <div class="chip-row">
+          <button class="chip active" data-adview="sku">By SKU</button>
+          <button class="chip" data-adview="campaign">By Campaign</button>
+        </div>
+        <button id="btn-export-ads" class="text-btn" title="Export Ads data to CSV">CSV ↓</button>
+      </div>
+      <div class="chip-row" id="ad-verdict-chips">
+        <button class="chip active" data-verdict="all">All</button>
+        <button class="chip profit" data-verdict="scale">Scale</button>
+        <button class="chip" data-verdict="optimize">Optimize</button>
+        <button class="chip loss" data-verdict="stop">Stop</button>
+        <button class="chip" data-verdict="monitor">Monitor</button>
       </div>
       <div id="ads-list" class="list-container"></div>
+      <div id="ads-pagination" class="pager hidden"></div>
     </section>
 
     <!-- TAB: REPORTS AUTO-CAPTURE -->

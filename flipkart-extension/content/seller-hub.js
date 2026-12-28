@@ -83,17 +83,27 @@
     const gstinMatch = bodyText.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/);
     const gstin = gstinMatch ? gstinMatch[1] : null;
 
-    // Look in the top bar (rect.top < 80, rect.left > window.innerWidth * 0.45) for the seller name
+    // Look in the top bar (rect.top < 85, right side) strictly ignoring UI noise / loading text
     let sellerName = null;
-    const ignoreRe = /^(help|menu|login|logout|bell|home|notifications?|ask setu ai|setu|ai|search|reload|skip|close|english|hi|flipkart|seller hub)$/i;
+    const ignoreRe = /^(help|menu|login|logout|bell|home|notifications?|ask setu ai|setu|ai|search|reload|skip|close|english|hi|flipkart|seller hub|beta)$/i;
+    const noiseSubRe = /loading|connect with buyers|new customer|ask setu|notification|search|please wait|refresh|retry|learn more|manage|view all/i;
     const topEls = Array.from(document.querySelectorAll("button, a, [role='button'], span, div"));
     for (const el of topEls) {
       if (el.children.length > 2) continue;
       const rect = el.getBoundingClientRect();
       if (rect.top < 0 || rect.top > 85 || rect.height === 0) continue;
-      if (rect.left < window.innerWidth * 0.4) continue;
+      if (rect.left < window.innerWidth * 0.45) continue;
       const t = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (t && t.length >= 3 && t.length <= 45 && !ignoreRe.test(t) && !/^\d+$/.test(t) && !/₹/.test(t)) {
+      if (
+        t &&
+        t.length >= 3 &&
+        t.length <= 45 &&
+        !ignoreRe.test(t) &&
+        !noiseSubRe.test(t) &&
+        !/\.\./.test(t) &&
+        !/^\d+$/.test(t) &&
+        !/₹/.test(t)
+      ) {
         sellerName = t;
         break;
       }

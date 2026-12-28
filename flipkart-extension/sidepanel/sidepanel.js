@@ -7,9 +7,16 @@ const state = {
   costMap: { costs: {}, aliases: {}, hideCostSheet: false },
   liveSkuRows: [],
   skuFilter: "all",
-  skuSort: "loss",
+  skuSort: "profit",
   skuSearch: "",
+  skuPage: 1,
+  skuPageSize: 15,
   adView: "sku",
+  adVerdict: "all",
+  adPage: 1,
+  adPageSize: 15,
+  lastFilteredSkus: [],
+  lastFilteredAds: [],
   queue: {},
   syncedMonths: {}, // { "YYYY-MM": latest row from /sync-status }
   liveAdsData: null,
@@ -40,9 +47,45 @@ function showView(name) {
   $("main-view").classList.toggle("hidden", name !== "main");
 }
 
+function downloadCsv(fileName, headers, rows) {
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csv = [headers.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderPager(elId, page, total, pageSize, onChange) {
+  const el = $(elId);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) {
+    el.classList.add("hidden");
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <button id="${elId}-prev" ${page <= 1 ? "disabled" : ""}>← Prev</button>
+    <span>Page ${page} / ${totalPages} (${total})</span>
+    <button id="${elId}-next" ${page >= totalPages ? "disabled" : ""}>Next →</button>
+  `;
+  $(`${elId}-prev`).addEventListener("click", () => onChange(Math.max(1, page - 1)));
+  $(`${elId}-next`).addEventListener("click", () => onChange(Math.min(totalPages, page + 1)));
+}
+
 function renderIdentityBanner(res) {
   const el = $("identity-banner");
-  if (!res) { el.classList.add("hidden"); return; }
+  if (!res) { el.classList.add("hidden"); state.identityBlocked = false; return; }
+  // Never falsely block on UI/loading noise
+  const msgLow = String(res.message || "").toLowerCase();
+  if (res.status === "mismatch" && /loading|connect with buyers|ask setu/.test(msgLow)) {
+    el.classList.add("hidden");
+    state.identityBlocked = false;
+    return;
+  }
   el.className = `identity-banner ${res.status || "unbound"}`;
   const fresh = res.dataFreshness?.latestPortalOrderDate
     ? ` • Portal latest: ${res.dataFreshness.latestPortalOrderDate}`
@@ -168,13 +211,23 @@ function renderKpis() {
   $("kpi-ads").textContent = fmt(wf.adsCost);
   const hasCost = (wf.costedSkuCount || 0) > 0;
   const p = hasCost ? wf.verifiedNetProfit : wf.actualEarnings;
-  $("kpi-profit-label").textContent = hasCost ? "Verified Net Profit" : "Portal Actual Earnings";
+  $("kpi-profit-label").textContent = hasCost ? `Verified Net Profit` : `Actual Earnings (Pre-COGS)`;
   $("kpi-profit").textContent = fmt(p);
+
+  const notice = $("cost-notice");
+  if (state.mode === "portal" && state.portalDataApproved && (wf.uncostedSkuCount || 0) > 0) {
+    notice.textContent = `⚠ ${wf.uncostedSkuCount} SKU(s) missing Cost Sheet — showing Pre-COGS profit. Fill Cost Sheet in portal to auto-update.`;
+    notice.classList.remove("hidden");
+  } else {
+    notice.classList.add("hidden");
+  }
 }
 
 function renderSkus() {
-  if (state.identityBlocked) {
+  // Never block Portal Verified mode — only Live Seller Hub capture actions need store match
+  if (state.mode === "live" && state.identityBlocked) {
     $("sku-list").innerHTML = `<div class="error-box">Blocked by Account Safety Lock. Switch to the bound Flipkart store tab or update binding on /seller-hub-sync.</div>`;
+    $("sku-pagination").classList.add("hidden");
     return;
   }
 
@@ -188,7 +241,7 @@ function renderSkus() {
       if (!hay.includes(q)) return false;
     }
     const val = r.hasCost && r.netProfit !== null ? r.netProfit : r.preCogsEarning;
-    if (state.skuFilter === "profit") return r.hasCost && val > 0;
+    if (state.skuFilter === "profit") return val > 0;
     if (state.skuFilter === "loss") return val < 0;
     if (state.skuFilter === "missing") return !r.hasCost;
     if (state.skuFilter === "return") return (r.returnRatePct || 0) > 30;
@@ -205,48 +258,65 @@ function renderSkus() {
     return (b.netSales || 0) - (a.netSales || 0);
   });
 
+  state.lastFilteredSkus = filtered;
+
   const el = $("sku-list");
   if (filtered.length === 0) {
+    $("sku-pagination").classList.add("hidden");
     if (rows.length === 0 && useLive) {
-      el.innerHTML = `<div class="hint-card"><strong>No Live SKUs captured yet.</strong><br/>Go to <em>Seller Hub → Payments → Earnings Summary (SKU tab)</em> or <em>Listings</em>, then click <strong>Capture SKUs</strong> above.</div>`;
+      el.innerHTML = `<div class="hint-card"><strong>No Live SKUs uploaded yet.</strong><br/>Click <strong>Upload Report</strong> above to pick an Earnings Summary Excel file.</div>`;
     } else if (rows.length === 0) {
-      el.innerHTML = `<div class="hint-card"><strong>No data uploaded in Portal for ${state.account?.name || "this account"} yet.</strong><br/>Upload Orders/Payments reports in the portal — or switch to <strong>Live Seller Hub</strong> and capture from the active Seller Hub tab.</div>`;
+      el.innerHTML = `<div class="hint-card"><strong>No data uploaded in Portal for ${state.account?.name || "this account"} yet.</strong><br/>Upload Orders/Payments reports in the portal — or switch to <strong>Live Seller Hub</strong>.</div>`;
     } else {
       el.innerHTML = `<div class="hint-card">No SKUs match this filter.</div>`;
     }
     return;
   }
 
-  el.innerHTML = filtered.slice(0, 120).map((r) => {
+  const totalPages = Math.max(1, Math.ceil(filtered.length / state.skuPageSize));
+  if (state.skuPage > totalPages) state.skuPage = totalPages;
+  const start = (state.skuPage - 1) * state.skuPageSize;
+  const slice = filtered.slice(start, start + state.skuPageSize);
+
+  el.innerHTML = slice.map((r) => {
     const hasProfit = r.hasCost && r.netProfit !== null;
     const pVal = hasProfit ? r.netProfit : r.preCogsEarning;
     const cls = pVal >= 0 ? "profit" : "loss";
     let pillCls = "warn";
-    let pillTxt = `Needs Cost (${fmt(pVal)})`;
+    let pillTxt = `Pre-COGS ${fmt(pVal)}`;
     if (hasProfit) {
       pillCls = pVal >= 0 ? "pos" : "neg";
-      pillTxt = `${fmt(pVal)} (${Math.round(r.marginPct)}%)`;
+      pillTxt = `${fmt(pVal)} (${Math.round(r.marginPct || 0)}%)`;
     } else if (pVal < 0) {
       pillCls = "neg";
       pillTxt = `Definite Loss ${fmt(pVal)}`;
     }
+    const delivTxt = r.totalDispatched ? `${r.deliveredQty || 0}/${r.totalDispatched} deliv` : "";
+    const shareTxt = r.shareOfEarningsPct ? ` • ${r.shareOfEarningsPct.toFixed(1)}% share` : "";
+    const tacosTxt = r.tacosPct ? ` (${r.tacosPct.toFixed(1)}%)` : "";
+    const itcTxt = r.taxCredits ? ` +${fmt(r.taxCredits)}` : "";
     return `
       <div class="item-card ${cls}">
         <div class="item-head">
           <div style="min-width:0">
             <div class="item-sku">${r.sku}</div>
-            <div class="item-sub">${r.fsn ? `FSN: ${r.fsn} • ` : ""}${r.productName || ""}</div>
+            <div class="item-sub">${r.fsn ? `FSN: ${r.fsn}` : ""}${delivTxt ? ` • ${delivTxt}` : ""}${shareTxt}</div>
           </div>
           <span class="pnl-pill ${pillCls}">${pillTxt}</span>
         </div>
         <div class="metrics-mini">
           <div><span>Net Sales</span><b>${fmt(r.netSales)}</b></div>
-          <div><span>Settlement</span><b>${fmt(r.bankSettlement)}</b></div>
-          <div><span>Ads</span><b class="amber">${fmt(r.adsCost)}</b></div>
-          <div><span>Return %</span><b>${(r.returnRatePct || 0).toFixed(1)}%</b></div>
+          <div><span>Settle + ITC</span><b>${fmt(r.bankSettlement)}${itcTxt}</b></div>
+          <div><span>Ads</span><b class="amber">${fmt(r.adsCost)}${tacosTxt}</b></div>
+          <div><span>Ret % / COGS</span><b>${(r.returnRatePct || 0).toFixed(0)}% / ${hasProfit ? fmt(r.cogs) : "Add"}</b></div>
         </div>
       </div>`;
   }).join("");
+
+  renderPager("sku-pagination", state.skuPage, filtered.length, state.skuPageSize, (p) => {
+    state.skuPage = p;
+    renderSkus();
+  });
 }
 
 function renderAds() {
@@ -270,16 +340,25 @@ function renderAds() {
   const portalRows = state.adView === "sku"
     ? [...(state.metrics?.adSkuRows || [])]
     : [...(state.metrics?.adCampaignRows || [])];
-  const rows = (state.mode === "live" && state.liveAdsRows.length > 0 && (state.adView === "campaign" || portalRows.length === 0))
+  const rawRows = (state.mode === "live" && state.liveAdsRows.length > 0 && (state.adView === "campaign" || portalRows.length === 0))
     ? [...state.liveAdsRows]
     : portalRows.sort((a, b) => (b.adSpend || 0) - (a.adSpend || 0));
 
+  const rows = rawRows.filter((r) => state.adVerdict === "all" || r.verdict === state.adVerdict);
+  state.lastFilteredAds = rows;
+
   if (rows.length === 0) {
-    el.innerHTML = `<div class="hint-card">No ad data yet. Open <em>Seller Hub → Ads (Campaign Manager)</em> and click <strong>Capture Ads</strong> above, or drop a PLA/PCA CSV in <strong>Reports</strong>.</div>`;
+    $("ads-pagination").classList.add("hidden");
+    el.innerHTML = `<div class="hint-card">No ad data matches this filter. Open <em>Seller Hub → Ads (Campaign Manager)</em> and click <strong>Capture Ads</strong>, or switch to <strong>Portal Verified</strong>.</div>`;
     return;
   }
 
-  el.innerHTML = rows.slice(0, 90).map((r) => `
+  const totalPages = Math.max(1, Math.ceil(rows.length / state.adPageSize));
+  if (state.adPage > totalPages) state.adPage = totalPages;
+  const start = (state.adPage - 1) * state.adPageSize;
+  const slice = rows.slice(start, start + state.adPageSize);
+
+  el.innerHTML = slice.map((r) => `
     <div class="item-card ${r.verdict === "stop" ? "loss" : r.verdict === "scale" ? "profit" : ""}">
       <div class="item-head">
         <div style="min-width:0">
@@ -296,6 +375,11 @@ function renderAds() {
       </div>
       <div class="reason-text">${r.reason || ""}</div>
     </div>`).join("");
+
+  renderPager("ads-pagination", state.adPage, rows.length, state.adPageSize, (p) => {
+    state.adPage = p;
+    renderAds();
+  });
 }
 
 function renderReports() {
@@ -691,13 +775,14 @@ async function init() {
     e.target.value = "";
   });
 
-  $("sku-search").addEventListener("input", (e) => { state.skuSearch = e.target.value; renderSkus(); });
-  $("sku-sort").addEventListener("change", (e) => { state.skuSort = e.target.value; renderSkus(); });
+  $("sku-search").addEventListener("input", (e) => { state.skuSearch = e.target.value; state.skuPage = 1; renderSkus(); });
+  $("sku-sort").addEventListener("change", (e) => { state.skuSort = e.target.value; state.skuPage = 1; renderSkus(); });
   document.querySelectorAll("#sku-chips .chip").forEach((c) => {
     c.addEventListener("click", () => {
       document.querySelectorAll("#sku-chips .chip").forEach((x) => x.classList.remove("active"));
       c.classList.add("active");
       state.skuFilter = c.dataset.filter;
+      state.skuPage = 1;
       renderSkus();
     });
   });
@@ -706,8 +791,47 @@ async function init() {
       document.querySelectorAll("[data-adview]").forEach((x) => x.classList.remove("active"));
       c.classList.add("active");
       state.adView = c.dataset.adview;
+      state.adPage = 1;
       renderAds();
     });
+  });
+  document.querySelectorAll("#ad-verdict-chips .chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#ad-verdict-chips .chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.adVerdict = c.dataset.verdict;
+      state.adPage = 1;
+      renderAds();
+    });
+  });
+  $("btn-export-skus").addEventListener("click", () => {
+    const rows = state.lastFilteredSkus || [];
+    if (rows.length === 0) return;
+    const m = $("month-select").value || "all";
+    downloadCsv(
+      `Nexton_SKUs_${state.account?.name || "Store"}_${m}.csv`,
+      ["SKU", "FSN", "Product", "Delivered", "Dispatched", "Return %", "Net Sales", "Settlement", "Tax Credits", "Ads Spend", "TACoS %", "COGS", "Net Earning/Profit", "Margin %", "Has Cost"],
+      rows.map((r) => [
+        r.sku, r.fsn || "", r.productName || "", r.deliveredQty || 0, r.totalDispatched || 0,
+        (r.returnRatePct || 0).toFixed(1), r.netSales || 0, r.bankSettlement || 0, r.taxCredits || 0,
+        r.adsCost || 0, (r.tacosPct || 0).toFixed(1), r.cogs ?? "", (r.hasCost && r.netProfit !== null ? r.netProfit : r.preCogsEarning) || 0,
+        (r.marginPct || 0).toFixed(1), r.hasCost ? "Yes" : "No",
+      ])
+    );
+  });
+  $("btn-export-ads").addEventListener("click", () => {
+    const rows = state.lastFilteredAds || [];
+    if (rows.length === 0) return;
+    const m = $("month-select").value || "all";
+    downloadCsv(
+      `Nexton_Ads_${state.adView}_${state.account?.name || "Store"}_${m}.csv`,
+      ["Name/SKU", "Type", "Spend", "Ad Revenue", "ROAS", "TACoS %", "Clicks", "Verdict", "Reason"],
+      rows.map((r) => [
+        r.sku || r.campaignName || "", r.reportType || "PLA", r.adSpend || 0, r.adRevenue || 0,
+        ((r.directRoas ?? r.roas) || 0).toFixed(2), (r.tacosPct || 0).toFixed(1), r.clicks || 0,
+        r.verdictLabel || r.verdict || "", r.reason || "",
+      ])
+    );
   });
 
   $("btn-capture-dom").addEventListener("click", async () => {

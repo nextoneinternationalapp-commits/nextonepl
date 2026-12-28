@@ -109,6 +109,11 @@ input:focus, select:focus { outline: 2px solid #a78bfa; border-color: var(--viol
 .progress-track { width: 100%; height: 6px; background: #e5e0fb; border-radius: 999px; overflow: hidden; }
 .progress-bar { height: 100%; background: linear-gradient(90deg, #6d28d9, #10b981); border-radius: 999px; transition: width 0.2s ease; }
 .st-badge.sending { background: #e0f2fe; color: #0369a1; }
+.cost-notice { background: var(--amber-bg); color: var(--amber); border: 1px solid #fde68a; border-radius: 10px; padding: 6px 9px; font-size: 10px; font-weight: 700; line-height: 1.35; }
+.pager { display: flex; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 5px 8px; font-size: 10.5px; color: var(--muted); font-weight: 700; }
+.pager button { border: 1px solid var(--border); background: #f8fafc; color: var(--violet); font-weight: 800; font-size: 10px; padding: 3px 9px; border-radius: 7px; cursor: pointer; }
+.pager button:disabled { opacity: 0.4; cursor: not-allowed; }
+.pager button:hover:not(:disabled) { background: var(--violet-light); }
 
 .topbar {
   display: flex;

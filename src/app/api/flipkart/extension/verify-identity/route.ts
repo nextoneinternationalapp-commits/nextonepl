@@ -67,8 +67,14 @@ export async function POST(req: Request) {
       }
     }
 
+    const noiseRe = /loading|connect with buyers|ask setu|notifications?|seller hub|search|help|orders?|payments?|listings?|inventory|growth|reports?|home|dashboard|beta|new customer|please wait/i;
+    const rawName = (body.sellerName || "").trim();
+    const cleanIncomingName = rawName && rawName.length >= 3 && rawName.length <= 48 && !noiseRe.test(rawName)
+      ? rawName
+      : null;
+
     const incomingId = norm(body.sellerId);
-    const incomingName = norm(body.sellerName);
+    const incomingName = norm(cleanIncomingName);
     const incomingGstin = norm(body.gstin);
 
     // Optional first-time bind when requested explicitly
