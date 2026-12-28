@@ -215,9 +215,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
 
-        const list = [item, ...(cfg.pendingReportsLocal || [])].slice(0, 15);
+        // Deduplicate by fileName + sizeBytes so re-uploading doesn't clutter the list
+        const existing = (cfg.pendingReportsLocal || []).filter(
+          (r) => !(r.fileName === item.fileName && (r.sizeBytes || 0) === (item.sizeBytes || 0))
+        );
+        const list = [item, ...existing].slice(0, 20);
         await chrome.storage.local.set({ pendingReportsLocal: list });
-        sendResponse({ ok: true, item });
+        sendResponse({ ok: true, item, list });
         return;
       }
 

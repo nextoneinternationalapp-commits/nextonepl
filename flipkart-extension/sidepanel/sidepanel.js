@@ -313,7 +313,11 @@ function renderReports() {
         <span class="reason-text">${r.uploadType.toUpperCase()} • ${Math.round((r.sizeBytes || 0) / 1024)} KB</span>
       </div>
       ${r.status === "sent"
-        ? `<span class="st-badge approved">Sent</span>`
+        ? `<span class="st-badge approved">Sent ✓</span>`
+        : r.status === "sending"
+        ? `<span class="st-badge sending">Sending…</span>`
+        : r.status === "error"
+        ? `<button class="text-btn" data-sendrep="${r.id}">Retry</button>`
         : `<button class="text-btn" data-sendrep="${r.id}">Send</button>`}
     </div>`).join("");
 
@@ -618,18 +622,41 @@ async function init() {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
     const msgEl = $("report-msg");
-    msgEl.className = "info-box";
-    msgEl.textContent = `Processing ${files.length} file(s)…`;
+    const progWrap = $("report-progress-wrap");
+    const progLabel = $("report-progress-label");
+    const progPct = $("report-progress-pct");
+    const progBar = $("report-progress-bar");
+
+    msgEl.classList.add("hidden");
+    progWrap.classList.remove("hidden");
     let sent = 0;
     let queued = 0;
+    let failed = 0;
+
     try {
-      for (const file of files) {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const shortName = file.name.length > 26 ? `${file.name.slice(0, 16)}…${file.name.slice(-9)}` : file.name;
+        const pctStart = Math.round((i / files.length) * 100);
+        progLabel.textContent = `Sending ${i + 1}/${files.length}: ${shortName}`;
+        progPct.textContent = `${pctStart}%`;
+        progBar.style.width = `${Math.max(4, pctStart)}%`;
+
+        // Show active "Sending" row live immediately
+        const tempId = `tmp_${Date.now()}_${i}`;
+        state.localReports = [
+          { id: tempId, fileName: file.name, uploadType: "auto", sizeBytes: file.size, status: "sending" },
+          ...state.localReports.filter((r) => !(r.fileName === file.name && r.sizeBytes === file.size)),
+        ];
+        renderReports();
+
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         let bin = "";
-        for (let i = 0; i < bytes.length; i += 0x8000) {
-          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        for (let j = 0; j < bytes.length; j += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(j, j + 0x8000));
         }
+
         const res = await send({
           type: "REPORT_FILE_INTERCEPTED",
           fileName: file.name,
@@ -637,16 +664,29 @@ async function init() {
           contentBase64: btoa(bin),
           sizeBytes: buf.byteLength,
         });
+
         if (res.item?.status === "sent") sent++;
+        else if (res.item?.status === "error") failed++;
         else queued++;
+
+        state.localReports = res.list || state.localReports.filter((r) => r.id !== tempId);
+        renderReports();
+
+        const pctDone = Math.round(((i + 1) / files.length) * 100);
+        progPct.textContent = `${pctDone}%`;
+        progBar.style.width = `${pctDone}%`;
       }
-      const cfg = await send({ type: "GET_CONFIG" });
-      state.localReports = cfg.config.pendingReportsLocal || [];
-      renderReports();
-      msgEl.textContent = `Done: ${sent} sent to Admin Review Queue • ${queued} ready below.`;
+
+      progLabel.textContent = `Complete: ${files.length}/${files.length} processed`;
+      msgEl.className = failed > 0 ? "error-box" : "info-box";
+      msgEl.textContent = `Done: ${sent} sent ✓ • ${queued} ready • ${failed} failed`;
+      msgEl.classList.remove("hidden");
     } catch (err) {
       msgEl.className = "error-box";
       msgEl.textContent = err.message;
+      msgEl.classList.remove("hidden");
+    } finally {
+      setTimeout(() => progWrap.classList.add("hidden"), 2500);
     }
     e.target.value = "";
   });

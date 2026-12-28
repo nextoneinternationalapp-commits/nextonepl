@@ -103,6 +103,12 @@ input:focus, select:focus { outline: 2px solid #a78bfa; border-color: var(--viol
 .ads-stat { background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 8px; padding: 4px 6px; text-align: center; }
 .ads-stat span { display: block; font-size: 8.5px; color: #64748b; font-weight: 700; text-transform: uppercase; }
 .ads-stat b { font-size: 10.5px; color: #4c1d95; font-weight: 800; }
+.progress-wrap { background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 9px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; }
+.progress-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 10px; color: #4c1d95; }
+.progress-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.progress-track { width: 100%; height: 6px; background: #e5e0fb; border-radius: 999px; overflow: hidden; }
+.progress-bar { height: 100%; background: linear-gradient(90deg, #6d28d9, #10b981); border-radius: 999px; transition: width 0.2s ease; }
+.st-badge.sending { background: #e0f2fe; color: #0369a1; }
 
 .topbar {
   display: flex;

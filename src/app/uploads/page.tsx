@@ -138,6 +138,61 @@ export default function UploadsPage() {
   const [parseProgressText, setParseProgressText] = useState<string>("");
   const [isDragging, setIsDragging] = useState(false);
   const [refreshingReports, setRefreshingReports] = useState(false);
+  const [extReports, setExtReports] = useState<Array<{
+    id: string;
+    fileName: string;
+    uploadType: string;
+    fileSizeBytes: number;
+    status: string;
+    mimeType: string | null;
+    submittedByLabel: string;
+    submittedAt: string;
+  }>>([]);
+  const [selectedExtIds, setSelectedExtIds] = useState<string[]>([]);
+  const [loadingExtReports, setLoadingExtReports] = useState(false);
+
+  const loadExtReports = useCallback(async () => {
+    if (!selectedAccountId) return;
+    try {
+      const res = await fetch(`/api/seller-hub-sync/reports?accountId=${encodeURIComponent(selectedAccountId)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const d = await res.json();
+      const approved = (d.history || []).filter((r: { status: string }) => r.status === "approved");
+      const pending = d.pending || [];
+      setExtReports([...approved, ...pending]);
+      setSelectedExtIds([]);
+    } catch {
+      // Non-blocking
+    }
+  }, [selectedAccountId]);
+
+  const handleLoadExtReportsIntoQueue = async () => {
+    if (!selectedAccountId || selectedExtIds.length === 0) return;
+    setLoadingExtReports(true);
+    try {
+      const dt = new DataTransfer();
+      for (const id of selectedExtIds) {
+        const meta = extReports.find((r) => r.id === id);
+        if (!meta) continue;
+        setParseProgressText(`Fetching "${meta.fileName}" from Extension Hub…`);
+        const res = await fetch(
+          `/api/seller-hub-sync/reports?accountId=${encodeURIComponent(selectedAccountId)}&downloadId=${encodeURIComponent(id)}`
+        );
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        const file = new File([blob], meta.fileName, {
+          type: meta.mimeType || blob.type || "application/octet-stream",
+        });
+        dt.items.add(file);
+      }
+      if (dt.files.length > 0) {
+        await handleFiles(dt.files);
+      }
+      setSelectedExtIds([]);
+    } finally {
+      setLoadingExtReports(false);
+    }
+  };
 
   const loadBatches = useCallback(async () => {
     if (!selectedAccountId) return;
@@ -150,7 +205,8 @@ export default function UploadsPage() {
 
   useEffect(() => {
     loadBatches();
-  }, [loadBatches]);
+    loadExtReports();
+  }, [loadBatches, loadExtReports]);
 
   // Optimistic Delete: removes immediately from UI, then syncs Turso
   const handleDeleteBatch = async (id: string) => {
@@ -647,6 +703,87 @@ export default function UploadsPage() {
           </div>
         )}
       </FadeIn>
+
+      {/* Direct Picker: Load Reports Sent from Flipkart Extension */}
+      {extReports.length > 0 && (
+        <div className="glass-panel rounded-2xl p-4 border border-violet-200/80 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold text-violet-900 flex items-center gap-2">
+                <span>Reports From Flipkart Extension ({extReports.length})</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                  {extReports.filter((r) => r.status === "approved").length} Approved
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Select any files sent by your manager&apos;s extension to load them directly into the upload queue below.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedExtIds(
+                    selectedExtIds.length === extReports.length ? [] : extReports.map((r) => r.id)
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+              >
+                {selectedExtIds.length === extReports.length ? "Clear All" : "Select All"}
+              </button>
+              <button
+                type="button"
+                onClick={handleLoadExtReportsIntoQueue}
+                disabled={selectedExtIds.length === 0 || loadingExtReports}
+                className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-40 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                {loadingExtReports ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UploadCloud className="h-3.5 w-3.5" />}
+                {loadingExtReports ? "Loading…" : `Load Selected (${selectedExtIds.length})`}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
+            {extReports.map((r) => {
+              const checked = selectedExtIds.includes(r.id);
+              return (
+                <label
+                  key={r.id}
+                  className={cn(
+                    "flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer transition text-xs",
+                    checked
+                      ? "bg-violet-50 border-violet-400"
+                      : "bg-white/80 border-slate-200 hover:border-violet-300"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setSelectedExtIds((prev) =>
+                        e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)
+                      )
+                    }
+                    className="rounded border-slate-300 text-violet-600"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-slate-900 truncate" title={r.fileName}>
+                      {r.fileName}
+                    </div>
+                    <div className="text-[10px] text-slate-500 flex items-center gap-1.5">
+                      <span>{Math.round((r.fileSizeBytes || 0) / 1024)} KB</span>
+                      <span>•</span>
+                      <span className={cn("font-bold uppercase", r.status === "approved" ? "text-emerald-700" : "text-amber-700")}>
+                        {r.status}
+                      </span>
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {smartWarnings.length > 0 && (
         <div className="glass-panel rounded-2xl p-4 border-l-4 border-l-amber-500 bg-amber-50/50">

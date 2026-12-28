@@ -176,6 +176,15 @@
           <input id="report-file-input" type="file" accept=".csv,.xlsx,.xls" multiple hidden />
           <span>Choose or Drop CSV / XLSX Report(s)</span>
         </label>
+        <div id="report-progress-wrap" class="progress-wrap hidden">
+          <div class="progress-meta">
+            <span id="report-progress-label">Preparing…</span>
+            <strong id="report-progress-pct">0%</strong>
+          </div>
+          <div class="progress-track">
+            <div id="report-progress-bar" class="progress-bar" style="width:0%"></div>
+          </div>
+        </div>
         <div id="report-msg" class="info-box hidden"></div>
       </div>
 
