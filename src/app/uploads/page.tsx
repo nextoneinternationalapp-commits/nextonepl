@@ -666,6 +666,32 @@ export default function UploadsPage() {
     return warns.slice(0,8);
   }, [batches]);
 
+  const extReportStatus = useMemo(() => {
+    const uploadedNames = new Set(batches.map((b) => b.fileName.trim().toLowerCase()));
+    const jobByName = new Map<string, ParsedFileJob["status"]>();
+    for (const j of jobs) {
+      jobByName.set(j.fileName.trim().toLowerCase(), j.status);
+    }
+    const map = new Map<string, "uploaded" | "queued" | "pending">();
+    let uploadedCount = 0;
+    let queuedCount = 0;
+    for (const r of extReports) {
+      const k = r.fileName.trim().toLowerCase();
+      const jStatus = jobByName.get(k);
+      if (uploadedNames.has(k) || jStatus === "done" || jStatus === "duplicate") {
+        map.set(r.id, "uploaded");
+        uploadedCount++;
+      } else if (jStatus === "ready" || jStatus === "importing") {
+        map.set(r.id, "queued");
+        queuedCount++;
+      } else {
+        map.set(r.id, "pending");
+      }
+    }
+    const remainingCount = extReports.length - uploadedCount - queuedCount;
+    return { map, uploadedCount, queuedCount, remainingCount };
+  }, [extReports, batches, jobs]);
+
   return (
     <div className="w-full space-y-4">
       <FadeIn className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
@@ -709,17 +735,42 @@ export default function UploadsPage() {
         <div className="glass-panel rounded-2xl p-4 border border-violet-200/80 space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
-              <div className="text-xs font-extrabold text-violet-900 flex items-center gap-2">
+              <div className="text-xs font-extrabold text-violet-900 flex flex-wrap items-center gap-2">
                 <span>Reports From Flipkart Extension ({extReports.length})</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
-                  {extReports.filter((r) => r.status === "approved").length} Approved
+                  {extReportStatus.uploadedCount} Uploaded
                 </span>
+                {extReportStatus.queuedCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700">
+                    {extReportStatus.queuedCount} In Queue
+                  </span>
+                )}
+                {extReportStatus.remainingCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                    {extReportStatus.remainingCount} Not Uploaded
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-500">
                 Select any files sent by your manager&apos;s extension to load them directly into the upload queue below.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {extReportStatus.remainingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedExtIds(
+                      extReports
+                        .filter((r) => extReportStatus.map.get(r.id) === "pending")
+                        .map((r) => r.id)
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold cursor-pointer"
+                >
+                  Select Remaining ({extReportStatus.remainingCount})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -746,6 +797,9 @@ export default function UploadsPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
             {extReports.map((r) => {
               const checked = selectedExtIds.includes(r.id);
+              const uploadState = extReportStatus.map.get(r.id) || "pending";
+              const isUploaded = uploadState === "uploaded";
+              const isQueued = uploadState === "queued";
               return (
                 <label
                   key={r.id}
@@ -753,6 +807,10 @@ export default function UploadsPage() {
                     "flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer transition text-xs",
                     checked
                       ? "bg-violet-50 border-violet-400"
+                      : isUploaded
+                      ? "bg-emerald-50/70 border-emerald-200 opacity-85"
+                      : isQueued
+                      ? "bg-sky-50/70 border-sky-200"
                       : "bg-white/80 border-slate-200 hover:border-violet-300"
                   )}
                 >
@@ -767,10 +825,25 @@ export default function UploadsPage() {
                     className="rounded border-slate-300 text-violet-600"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900 truncate" title={r.fileName}>
-                      {r.fileName}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="font-bold text-slate-900 truncate" title={r.fileName}>
+                        {r.fileName}
+                      </div>
+                      {isUploaded ? (
+                        <span className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase bg-emerald-100 text-emerald-700">
+                          <CheckCircle2 className="h-2.5 w-2.5" /> Uploaded
+                        </span>
+                      ) : isQueued ? (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase bg-sky-100 text-sky-700">
+                          In Queue
+                        </span>
+                      ) : (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase bg-amber-100 text-amber-800">
+                          Not Uploaded
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[10px] text-slate-500 flex items-center gap-1.5">
+                    <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                       <span>{Math.round((r.fileSizeBytes || 0) / 1024)} KB</span>
                       <span>•</span>
                       <span className={cn("font-bold uppercase", r.status === "approved" ? "text-emerald-700" : "text-amber-700")}>
